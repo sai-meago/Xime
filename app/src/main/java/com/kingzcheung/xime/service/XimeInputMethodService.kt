@@ -2168,6 +2168,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val e = event ?: return super.onKeyDown(keyCode, event)
+        // 状态栏 Alt 图标：物理 Alt 按下（按住或点按）时，状态栏额外显示一个 Alt 小图标
+        // （第二通知），松开/解锁时在 onKeyUp 关闭。与输入法图标并存。
+        if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT || e.isAltPressed) {
+            if (::statusNotificationManager.isInitialized) statusNotificationManager.setAltPressed(true)
+        }
         // 物理 Shift 单击切中英文的组合检测：Shift 按下重置标记，期间任何其他键按下即视为组合
         // （如 Shift+字母大写），抬起时不再触发切换。
         if (isShiftKeyCode(keyCode)) {
@@ -2316,6 +2321,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
             // 顶部状态栏同步 Alt 锁定状态
             uiState.value = uiState.value.copy(hwAltLocked = hwAltLockOn)
+            // 状态栏 Alt 图标：松开后若仍处于锁定态则保留图标，否则关闭
+            if (::statusNotificationManager.isInitialized) statusNotificationManager.setAltPressed(hwAltLockOn)
             return true
         }
         // 物理 Shift 单击（按下到抬起间无其他按键）切换中英文，与 PC 中文输入法习惯一致；

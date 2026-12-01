@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态栏 Alt 状态图标：单色矢量 "A"（Android 状态栏只显示单色小图标）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.9,4 L6.6,20 L9.0,20 L10.0,16.4 L13.8,16.4 L14.8,20 L17.2,20 L11.9,4 Z M10.7,14.5 L11.9,9.6 L13.1,14.5 Z" />
+</vector>

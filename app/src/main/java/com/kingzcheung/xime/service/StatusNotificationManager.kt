@@ -24,7 +24,12 @@ class StatusNotificationManager(private val context: Context) {
         private const val CHANNEL_ID = "xime_status_bar_v2"
         private const val CHANNEL_NAME = "输入法状态栏"
         private const val NOTIFICATION_ID = 0x58494D45 // "XIME"
+        /** Alt 状态第二通知（独立 ID，让状态栏多出一个 Alt 小图标）。 */
+        private const val ALT_NOTIFICATION_ID = 0x58494C41 // "XILA"
     }
+
+    /** 当前 Alt 图标是否已显示（去重，避免重复 notify）。 */
+    private var altShown = false
 
     private val notificationManager: NotificationManager =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -120,8 +125,53 @@ class StatusNotificationManager(private val context: Context) {
     fun cancel() {
         try {
             notificationManager.cancel(NOTIFICATION_ID)
+            notificationManager.cancel(ALT_NOTIFICATION_ID)
         } catch (_: Exception) {
             // ignore
+        }
+    }
+
+    /**
+     * 状态栏 Alt 图标：物理 Alt 按下/锁定时发第二个常驻通知（单色小图标 "A"），
+     * 松开且未锁定时取消。与输入法主图标并存。
+     */
+    fun setAltPressed(pressed: Boolean) {
+        if (pressed == altShown) return
+        altShown = pressed
+        ensureChannel()
+        if (!pressed) {
+            try {
+                NotificationManagerCompat.from(context).cancel(ALT_NOTIFICATION_ID)
+            } catch (_: Exception) {
+            }
+            return
+        }
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_status_alt)
+            .setContentTitle("Alt")
+            .setContentText("ALT 已按下")
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(pendingIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+        try {
+            if (hasNotificationPermission()) {
+                NotificationManagerCompat.from(context).notify(ALT_NOTIFICATION_ID, notification)
+            }
+        } catch (_: SecurityException) {
         }
     }
 }
