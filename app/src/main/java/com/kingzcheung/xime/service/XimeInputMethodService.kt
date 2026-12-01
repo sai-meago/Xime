@@ -2713,17 +2713,28 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) {
         if (!hasHardwareKeyboard) return
         try {
-            val bounds = info.getCharacterBounds(0)
-            if (bounds != null) {
-                anchorCoords[0] = bounds.left
-                anchorCoords[1] = bounds.bottom
-                anchorCoords[2] = bounds.left
-                anchorCoords[3] = bounds.top
+            // 优先取光标【插入点】(insertionMarker)——它才是竖线应显示的位置；
+            // getCharacterBounds(0) 是第 0 个字符的边界，有文字时会偏左/停在旧位置(v9.4 竖线偏移根因)。
+            val imh = info.insertionMarkerHorizontal
+            val imTop = info.insertionMarkerTop
+            val imBottom = info.insertionMarkerBottom
+            if (!imh.isNaN() && !imTop.isNaN() && !imBottom.isNaN()) {
+                anchorCoords[0] = imh
+                anchorCoords[1] = imBottom
+                anchorCoords[2] = imh
+                anchorCoords[3] = imTop
             } else {
-                anchorCoords[0] = info.insertionMarkerHorizontal
-                anchorCoords[1] = info.insertionMarkerBottom
-                anchorCoords[2] = info.insertionMarkerHorizontal
-                anchorCoords[3] = info.insertionMarkerTop
+                val bounds = info.getCharacterBounds(0)
+                if (bounds != null) {
+                    anchorCoords[0] = bounds.left
+                    anchorCoords[1] = bounds.bottom
+                    anchorCoords[2] = bounds.left
+                    anchorCoords[3] = bounds.top
+                } else {
+                    // 无任何锚点信息：清零并隐藏竖线（组件据此不渲染，避免残留旧坐标）
+                    uiState.value = uiState.value.copy(cursorX = 0, cursorY = 0, cursorVisible = false)
+                    return
+                }
             }
             if (anchorCoords.any(Float::isNaN)) return
             info.matrix.mapPoints(anchorCoords)
@@ -2754,6 +2765,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        // 光标/选区变化（含上屏、点选候选）后强制宿主立刻上报最新锚点：
+        // 修"上屏后竖线停在编码期旧位置"（宿主 MONITOR 模式上报不及时）。
+        if (hasHardwareKeyboard) {
+            try {
+                currentInputConnection?.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE)
+            } catch (_: Exception) {
+            }
+        }
         // 自身写入 InputConnection 会同步触发本回调，处理中直接忽略，避免递归
         if (!selectionUpdateGate.tryEnter()) return
         try {
