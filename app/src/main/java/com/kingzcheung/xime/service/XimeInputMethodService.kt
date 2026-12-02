@@ -2696,6 +2696,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        // Android 15：普通 notify() 的 IME 通知会被系统压掉不在状态栏显示图标。
+        // 改用前台服务通知（inputMethod 类型）——系统保证前台服务通知在状态栏占位。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val fg = statusNotificationManager.buildForeground()
+                if (fg != null) startForeground(
+                    StatusNotificationManager.FG_NOTIFICATION_ID,
+                    fg,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_INPUT_METHOD,
+                )
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "startForeground(inputMethod) failed: ${e.message}")
+            }
+        }
         info?.let { updateEnterKeyText(it) }
         hasHardwareKeyboard = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this) &&
             resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
