@@ -2184,6 +2184,28 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 否则字母会被当作拼音吞掉（如 Ctrl+C 变成向引擎输入 c，复制失效）。
         // 执行链路与软键盘工具栏按钮一致（performEditorMenuAction）。
         if (e.isCtrlPressed) {
+            // v9.9：光标竖线手动校准捷径——Ctrl+Alt+←/→ 微调偏移（±8px，按 Shift 精
+            // 调 ±1px），Ctrl+Alt+Enter 归零。必须 Ctrl+Alt 同按，避免误触；在编辑快捷键
+            // 之前拦截，否则会被“交还系统”吞掉。解决宿主 App 上报坐标恒定偏右的问题。
+            if (hasHardwareKeyboard &&
+                (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    keyCode == KeyEvent.KEYCODE_ENTER) &&
+                (e.isAltPressed || hwAltLockOn)
+            ) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        val step = if (e.isShiftPressed) 1 else 8
+                        hwCursorCalibX = (hwCursorCalibX +
+                                (if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) step else -step))
+                            .coerceIn(-400, 400)
+                    }
+                    KeyEvent.KEYCODE_ENTER -> hwCursorCalibX = 0
+                }
+                SettingsPreferences.setHwCursorCalibX(this, hwCursorCalibX)
+                refreshCursorLine()
+                FileLogger.w(TAG, "cursorCalib: x=${hwCursorCalibX}px")
+                return true
+            }
             val actionId = when (keyCode) {
                 KeyEvent.KEYCODE_C -> android.R.id.copy
                 KeyEvent.KEYCODE_X -> android.R.id.cut
@@ -2644,6 +2666,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** 硬件候选栏卡片实测矩形（窗口坐标）：onComputeInsets 触摸区唯一真源；null=卡片隐藏。 */
     private var hwCandidateCardBounds: android.graphics.Rect? = null
 
+    /** v9.9：光标竖线水平手动校准（px）——宿主 App（如“另一个我”）上报坐标恒定偏移时的用户兜底。
+     *  Ctrl+Alt+←/→ 微调 ±8px（+Shift 精调 ±1px），Ctrl+Alt+Enter 归零；持久化于 SettingsPreferences。 */
+    private var hwCursorCalibX = 0
+
+    /** 上一次宿主上报的原始锚点（未加校准），用于校准变更时立即重绘竖线。 */
+    private var lastRawCursorX = 0
+    private var lastRawCursorY = 0
+
     /** 物理键盘 Sym 键：紧凑模式下开/关屏幕符号面板（面板可见、可触屏点选上屏）。 */
     private fun toggleHwSymbolPanel() {
         val state = uiState.value
@@ -2697,17 +2727,29 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         // Android 15：普通 notify() 的 IME 通知会被系统压掉不在状态栏显示图标。
-        // 改用前台服务通知（inputMethod 类型）——系统保证前台服务通知在状态栏占位。
+        // 改用前台服务通知（specialUse 类型）——系统保证前台服务通知在状态栏占位。
+        // v9.9 修正：systemExempted 仅限设备管理员等系统豁免场景，普通 App 调用会抛
+        // SecurityException 被下方 catch 静默吞掉——这正是 v9.8 状态栏图标仍然不显示的根因之一。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
+                hwCursorCalibX = SettingsPreferences.getHwCursorCalibX(this)
                 val fg = statusNotificationManager.buildForeground()
-                if (fg != null) startForeground(
-                    StatusNotificationManager.FG_NOTIFICATION_ID,
-                    fg,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED,
-                )
+                if (fg != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(
+                            StatusNotificationManager.FG_NOTIFICATION_ID,
+                            fg,
+                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                        )
+                    } else {
+                        startForeground(StatusNotificationManager.FG_NOTIFICATION_ID, fg)
+                    }
+                    FileLogger.w(TAG, "FGS: startForeground type=specialUse OK")
+                } else {
+                    FileLogger.w(TAG, "FGS: skipped (no notification permission)")
+                }
             } catch (e: Exception) {
-                FileLogger.w(TAG, "startForeground(inputMethod) failed: ${e.message}")
+                FileLogger.w(TAG, "FGS: startForeground failed: ${e.message}")
             }
         }
         info?.let { updateEnterKeyText(it) }
@@ -2760,14 +2802,19 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             if (anchorCoords.any(Float::isNaN)) return
             info.matrix.mapPoints(anchorCoords)
             val screenY = anchorCoords[1].toInt().coerceIn(0, resources.displayMetrics.heightPixels)
-            val screenX = anchorCoords[0].toInt().coerceIn(0, resources.displayMetrics.widthPixels)
-            // 光标锚点诊断日志（v9.7）：定位"另一个我"等 App 上报坐标偏差（用户截图显示
-            // 竖线恒定偏右约 17~18% 屏宽，需区分 App 上报不准还是本端换算错误）。
+            // v9.9：先存原始（未校准）坐标，再叠加用户校准偏移（Ctrl+Alt+←/→ 可调）
+            val rawX = anchorCoords[0].toInt().coerceIn(0, resources.displayMetrics.widthPixels)
+            lastRawCursorX = rawX
+            lastRawCursorY = screenY
+            val screenX = (rawX + hwCursorCalibX).coerceIn(0, resources.displayMetrics.widthPixels)
+            // 光标锚点诊断日志（v9.7+，v9.9 通过通知栏「诊断日志」按钮直接分享）：
+            // 定位“另一个我”等 App 上报坐标偏差（竖线恒定偏右约 17~18% 屏宽）。
             FileLogger.w(
                 TAG,
                 "HWAnchor: im=(${info.insertionMarkerHorizontal},${info.insertionMarkerTop},${info.insertionMarkerBottom}) " +
                     "b0=${info.getCharacterBounds(0)} mapped=(${anchorCoords[0]},${anchorCoords[1]}) " +
-                    "screen=($screenX,$screenY) screenW=${resources.displayMetrics.widthPixels} screenH=${resources.displayMetrics.heightPixels}"
+                    "screen=($screenX,$screenY) raw=($rawX) calib=$hwCursorCalibX " +
+                    "screenW=${resources.displayMetrics.widthPixels} screenH=${resources.displayMetrics.heightPixels}"
             )
             uiState.value = uiState.value.copy(
                 cursorX = screenX,
@@ -2777,6 +2824,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         } catch (e: Exception) {
             FileLogger.e(TAG, "onUpdateCursorAnchorInfo failed", e)
         }
+    }
+
+    /** v9.9：立即按当前校准值重绘光标竖线（宿主未主动重报锚点时）；弹 Toast 提示当前偏移。 */
+    private fun refreshCursorLine() {
+        if (lastRawCursorX > 0 || lastRawCursorY > 0) {
+            val w = resources.displayMetrics.widthPixels
+            val nx = (lastRawCursorX + hwCursorCalibX).coerceIn(0, w)
+            uiState.value = uiState.value.copy(cursorX = nx, cursorY = lastRawCursorY, cursorVisible = true)
+        }
+        Toast.makeText(
+            this,
+            "光标线校准 X: ${if (hwCursorCalibX >= 0) "+" else ""}${hwCursorCalibX}px\n（Ctrl+Alt+←/→ 微调 · Ctrl+Alt+Enter 归零）",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     /** onUpdateSelection 重入闸门（见 SelectionUpdateGate）。 */

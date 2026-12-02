@@ -10,7 +10,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
+    <!-- v9.9：specialUse。systemExempted 仅限设备管理员等系统豁免场景，
+         普通 App startForeground 会抛异常被 catch 吞掉，前台通知从未真正启动 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     
     <application
         android:name=".XimeApplication"
@@ -47,9 +49,13 @@
         <service
             android:name=".service.XimeInputMethodService"
             android:exported="true"
-            android:foregroundServiceType="systemExempted"
+            android:foregroundServiceType="specialUse"
             android:label="@string/ime_service_label"
             android:permission="android.permission.BIND_INPUT_METHOD">
+            <!-- specialUse 子类型声明（Android 14+ 要求） -->
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="ime_status_bar_notification" />
             <intent-filter>
                 <action android:name="android.view.InputMethod" />
             </intent-filter>
@@ -79,6 +85,14 @@
             android:name=".service.AsrInferenceService"
             android:exported="false"
             android:process=":asr" />
+
+        <!-- 诊断日志分享入口（通知栏「诊断日志」按钮拉起）：无界面，拉起系统分享面板后即退 -->
+        <activity
+            android:name=".service.LogShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- xipm dev 插件热安装入口（debug/release 通用，由"插件开发模式"开关门禁）：
              exported=true 供 adb shell am start 拉起（Android 15 起 shell 无法启动非导出组件）；

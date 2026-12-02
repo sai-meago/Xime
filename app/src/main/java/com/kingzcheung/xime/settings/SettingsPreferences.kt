@@ -60,6 +60,8 @@ object SettingsPreferences {
     const val KEY_LANDSCAPE_SPLIT_KEYBOARD_ENABLED = "landscape_split_keyboard_enabled"
     const val KEY_HARDWARE_KEYBOARD_DETECTION_ENABLED = "hardware_keyboard_detection_enabled"
     private const val KEY_HW_CANDIDATE_BAR_PIN_BOTTOM = "hw_candidate_bar_pin_bottom"
+    /** v9.9：光标竖线水平手动校准（px），宿主App上报坐标不准时 Ctrl+Alt+←/→微调的兑底 */
+    private const val KEY_HW_CURSOR_CALIB_X = "hw_cursor_calib_x"
 
     // 五笔增强（WubiEnhanceManager）：状态存 prefs，custom.yaml 为派生物
     private const val KEY_WUBI_AUTO_SELECT = "wubi_auto_select"
@@ -109,6 +111,14 @@ object SettingsPreferences {
 
     fun setHwCandidateBarPinBottom(context: Context, pinned: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_HW_CANDIDATE_BAR_PIN_BOTTOM, pinned).apply()
+    }
+
+    /** 光标竖线水平校准偏移（px，正=右移/负=左移；0=不校准）。持久化。 */
+    fun getHwCursorCalibX(context: Context): Int =
+        getPrefs(context).getInt(KEY_HW_CURSOR_CALIB_X, 0)
+
+    fun setHwCursorCalibX(context: Context, value: Int) {
+        getPrefs(context).edit().putInt(KEY_HW_CURSOR_CALIB_X, value).apply()
     }
 
     /** 五笔四码直接上屏（默认开：与内置 wubi86 方案原行为一致）。 */

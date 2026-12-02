@@ -22,8 +22,9 @@ class StatusNotificationManager(private val context: Context) {
 
     companion object {
         private const val TAG = "StatusNotificationManager"
-        /** v9.8：HIGH 重要性通道（Android 15 普通优先级通知会被抑制不显示图标） */
-        private const val CHANNEL_ID = "xime_status_bar_v3"
+        /** v9.9：换新通道 ID（v4）——旧通道可能已被系统/用户降为静默，
+         * 新通道重新以 IMPORTANCE_HIGH 创建（重要性按通道而非按通知判定）。 */
+        private const val CHANNEL_ID = "xime_status_bar_v4"
         private const val CHANNEL_NAME = "输入法状态栏"
         private const val NOTIFICATION_ID = 0x58494D45 // "XIME"
         /** 前台服务通知（v9.8：startForeground 用，与普通通知同 ID 承接） */
@@ -46,7 +47,7 @@ class StatusNotificationManager(private val context: Context) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_HIGH, // HIGH：Android 15 下保证状态栏显示小图标（普通/LOW 会被系统抑制）
+                NotificationManager.IMPORTANCE_HIGH, // v9.9：v4 新通道，确保未被降级
             ).apply {
                 description = "显示当前输入法方案、中英文与 Alt 锁定状态"
                 setShowBadge(false)
@@ -74,7 +75,8 @@ class StatusNotificationManager(private val context: Context) {
 
     /**
      * 刷新常驻通知。uiState 每次变化时调用。
-     * 无通知权限（Android 13+ 未授权）时静默跳过，不抛异常。
+     * v9.9：小图标换纯白单色 ic_status_ime；priority 升 HIGH；
+     * 新增「诊断日志」action，免 adb 直接把诊断日志分享到微信。
      */
     fun update(
         schemaName: String,
@@ -96,16 +98,24 @@ class StatusNotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val sharePI = PendingIntent.getActivity(
+            context,
+            1,
+            Intent(context, LogShareActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setSmallIcon(R.drawable.ic_status_ime)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)              // 常驻，不可滑动清除
             .setShowWhen(false)
             .setOnlyAlertOnce(true)        // 更新时不重复提醒
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(pendingIntent)
+            .addAction(0, "诊断日志", sharePI)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
 
@@ -203,8 +213,12 @@ class StatusNotificationManager(private val context: Context) {
             context, 0, tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val sharePI = PendingIntent.getActivity(
+            context, 1, Intent(context, LogShareActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setSmallIcon(R.drawable.ic_status_ime)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
@@ -213,6 +227,7 @@ class StatusNotificationManager(private val context: Context) {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(pendingIntent)
+            .addAction(0, "诊断日志", sharePI)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()

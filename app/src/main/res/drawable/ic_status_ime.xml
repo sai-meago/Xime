@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态栏输入法主图标：纯白 alpha-only 单色矢量 "X"（v9.9）。
+     原用的 ic_launcher_monochrome 是深灰+紫色彩色矢量，深色状态栏背景下
+     不做 tint 的 ROM 上几乎不可见，导致“通知卡片有图标、状态栏没有”。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4.2,3 H9.3 L12,8.7 L14.7,3 H19.8 L14.3,12 L19.8,21 H14.7 L12,15.3 L9.3,21 H4.2 L9.7,12 Z" />
+</vector>
