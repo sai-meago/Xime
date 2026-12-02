@@ -2704,7 +2704,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 if (fg != null) startForeground(
                     StatusNotificationManager.FG_NOTIFICATION_ID,
                     fg,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_INPUT_METHOD,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED,
                 )
             } catch (e: Exception) {
                 FileLogger.w(TAG, "startForeground(inputMethod) failed: ${e.message}")

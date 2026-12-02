@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_INPUT_METHOD" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     
     <application
         android:name=".XimeApplication"
@@ -47,7 +47,7 @@
         <service
             android:name=".service.XimeInputMethodService"
             android:exported="true"
-            android:foregroundServiceType="inputMethod"
+            android:foregroundServiceType="systemExempted"
             android:label="@string/ime_service_label"
             android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
