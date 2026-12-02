@@ -1808,6 +1808,25 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                 onPrevPage = { keyRouter.pageUp() },
                                 onNextPage = { keyRouter.pageDown() },
                                 onCardBoundsChanged = { rect -> updateHwCandidateCardBounds(rect) },
+                                // v9.10 触屏校准：拖动底部感应条平移光标线（Key2 无方向键，不能靠快捷键）
+                                onCursorCalibrateDrag = { dx ->
+                                    hwCursorCalibX = (hwCursorCalibX + dx.toInt()).coerceIn(-400, 400)
+                                    refreshCursorLine(showToast = false)
+                                },
+                                onCursorCalibrateEnd = {
+                                    SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, hwCursorCalibX)
+                                    FileLogger.w(TAG, "cursorCalib(touch): x=${hwCursorCalibX}px")
+                                    Toast.makeText(
+                                        this@XimeInputMethodService,
+                                        "光标线校准 X: ${if (hwCursorCalibX >= 0) "+" else ""}${hwCursorCalibX}px\n（继续拖动可微调 · 双击底部复位）",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                onCursorCalibrateReset = {
+                                    hwCursorCalibX = 0
+                                    SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, 0)
+                                    refreshCursorLine()
+                                },
                             )
                         } else {
                         // 非浮动：背景与键盘内容同区域，贴底覆盖键盘内容高度 + 底部导航栏留白，
@@ -2826,18 +2845,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         }
     }
 
-    /** v9.9：立即按当前校准值重绘光标竖线（宿主未主动重报锚点时）；弹 Toast 提示当前偏移。 */
-    private fun refreshCursorLine() {
+    /** v9.10：立即按当前校准值重绘光标竖线（宿主未主动重报锚点时）；showToast 时提示当前偏移。 */
+    private fun refreshCursorLine(showToast: Boolean = true) {
         if (lastRawCursorX > 0 || lastRawCursorY > 0) {
             val w = resources.displayMetrics.widthPixels
             val nx = (lastRawCursorX + hwCursorCalibX).coerceIn(0, w)
             uiState.value = uiState.value.copy(cursorX = nx, cursorY = lastRawCursorY, cursorVisible = true)
         }
-        Toast.makeText(
-            this,
-            "光标线校准 X: ${if (hwCursorCalibX >= 0) "+" else ""}${hwCursorCalibX}px\n（Ctrl+Alt+←/→ 微调 · Ctrl+Alt+Enter 归零）",
-            Toast.LENGTH_SHORT,
-        ).show()
+        if (showToast) {
+            Toast.makeText(
+                this,
+                "光标线校准 X: ${if (hwCursorCalibX >= 0) "+" else ""}${hwCursorCalibX}px\n（拖动底部可调 · 双击复位）",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
     }
 
     /** onUpdateSelection 重入闸门（见 SelectionUpdateGate）。 */
