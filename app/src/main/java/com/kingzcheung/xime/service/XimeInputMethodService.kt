@@ -2747,6 +2747,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             info.matrix.mapPoints(anchorCoords)
             val screenY = anchorCoords[1].toInt().coerceIn(0, resources.displayMetrics.heightPixels)
             val screenX = anchorCoords[0].toInt().coerceIn(0, resources.displayMetrics.widthPixels)
+            // 光标锚点诊断日志（v9.7）：定位"另一个我"等 App 上报坐标偏差（用户截图显示
+            // 竖线恒定偏右约 17~18% 屏宽，需区分 App 上报不准还是本端换算错误）。
+            FileLogger.w(
+                TAG,
+                "HWAnchor: im=(${info.insertionMarkerHorizontal},${info.insertionMarkerTop},${info.insertionMarkerBottom}) " +
+                    "b0=${info.getCharacterBounds(0)} mapped=(${anchorCoords[0]},${anchorCoords[1]}) " +
+                    "screen=($screenX,$screenY) screenW=${resources.displayMetrics.widthPixels} screenH=${resources.displayMetrics.heightPixels}"
+            )
             uiState.value = uiState.value.copy(
                 cursorX = screenX,
                 cursorY = screenY,
