@@ -43,7 +43,10 @@ class LogShareActivity : Activity() {
         if (matchedTotal == 0) {
             sb.append("（未捕获到相关日志。请先切到莓码输入法、点一下任意输入框，再回来点「诊断日志」）")
         }
-        val text = "莓码输入法 v9.9 诊断日志（状态栏图标/光标）：\n\n$sb"
+        val ver = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (_: Exception) { "" }
+        val text = "莓码输入法 $ver 诊断日志（状态栏图标/光标）：\n\n$sb"
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)

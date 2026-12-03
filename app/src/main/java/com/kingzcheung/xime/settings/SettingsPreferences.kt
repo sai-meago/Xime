@@ -113,13 +113,18 @@ object SettingsPreferences {
         getPrefs(context).edit().putBoolean(KEY_HW_CANDIDATE_BAR_PIN_BOTTOM, pinned).apply()
     }
 
-    /** 光标竖线水平校准偏移（px，正=右移/负=左移；0=不校准）。持久化。 */
-    fun getHwCursorCalibX(context: Context): Int =
-        getPrefs(context).getInt(KEY_HW_CURSOR_CALIB_X, 0)
+    /** 光标竖线水平校准偏移（px，正=右移/负=左移；0=不校准）。
+     *  v9.11：按宿主 App（包名）分别记忆——不同 App 上报 CursorAnchorInfo 的质量差异极大，
+     *  某个 App 需要 -184px 修正时不能连带把微信等正常 App 的线也带偏。 */
+    fun getHwCursorCalibX(context: Context, packageName: String): Int =
+        getPrefs(context).getInt(calibKeyFor(packageName), 0)
 
-    fun setHwCursorCalibX(context: Context, value: Int) {
-        getPrefs(context).edit().putInt(KEY_HW_CURSOR_CALIB_X, value).apply()
+    fun setHwCursorCalibX(context: Context, packageName: String, value: Int) {
+        getPrefs(context).edit().putInt(calibKeyFor(packageName), value).apply()
     }
+
+    private fun calibKeyFor(packageName: String): String =
+        KEY_HW_CURSOR_CALIB_X + "_" + (if (packageName.isBlank()) "default" else packageName)
 
     /** 五笔四码直接上屏（默认开：与内置 wubi86 方案原行为一致）。 */
     fun isWubiAutoSelect(context: Context): Boolean =

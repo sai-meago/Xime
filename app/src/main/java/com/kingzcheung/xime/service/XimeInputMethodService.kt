@@ -1814,7 +1814,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                     refreshCursorLine(showToast = false)
                                 },
                                 onCursorCalibrateEnd = {
-                                    SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, hwCursorCalibX)
+                                    SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, cursorCalibPkg, hwCursorCalibX)
                                     FileLogger.w(TAG, "cursorCalib(touch): x=${hwCursorCalibX}px")
                                     Toast.makeText(
                                         this@XimeInputMethodService,
@@ -1824,7 +1824,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                 },
                                 onCursorCalibrateReset = {
                                     hwCursorCalibX = 0
-                                    SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, 0)
+                                    SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, cursorCalibPkg, 0)
                                     refreshCursorLine()
                                 },
                             )
@@ -2220,7 +2220,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     }
                     KeyEvent.KEYCODE_ENTER -> hwCursorCalibX = 0
                 }
-                SettingsPreferences.setHwCursorCalibX(this, hwCursorCalibX)
+                SettingsPreferences.setHwCursorCalibX(this, cursorCalibPkg, hwCursorCalibX)
                 refreshCursorLine()
                 FileLogger.w(TAG, "cursorCalib: x=${hwCursorCalibX}px")
                 return true
@@ -2459,6 +2459,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        // v9.11：切换宿主 App 时同步该 App 自己的光标校准值（按包名隔离）
+        val pkg = attribute?.packageName ?: ""
+        if (pkg != cursorCalibPkg) {
+            cursorCalibPkg = pkg
+            hwCursorCalibX = SettingsPreferences.getHwCursorCalibX(this, pkg)
+        }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         loadDarkModePreference()
 
@@ -2685,9 +2691,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** 硬件候选栏卡片实测矩形（窗口坐标）：onComputeInsets 触摸区唯一真源；null=卡片隐藏。 */
     private var hwCandidateCardBounds: android.graphics.Rect? = null
 
-    /** v9.9：光标竖线水平手动校准（px）——宿主 App（如“另一个我”）上报坐标恒定偏移时的用户兜底。
-     *  Ctrl+Alt+←/→ 微调 ±8px（+Shift 精调 ±1px），Ctrl+Alt+Enter 归零；持久化于 SettingsPreferences。 */
+    /** v9.11：光标竖线水平手动校准（px，按宿主 App 分别记忆）——某些 App（如“另一个我”）
+     *  上报 CursorAnchorInfo 坐标不可靠（插入点不变时 x 能漂移上百像素），只能由用户在触屏上拖动校准。
+     *  校准值以宿主包名为键持久化于 SettingsPreferences，互不影响。 */
     private var hwCursorCalibX = 0
+    /** 当前宿主 App 包名（校准值归属键）。 */
+    private var cursorCalibPkg = ""
 
     /** 上一次宿主上报的原始锚点（未加校准），用于校准变更时立即重绘竖线。 */
     private var lastRawCursorX = 0
@@ -2751,7 +2760,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // SecurityException 被下方 catch 静默吞掉——这正是 v9.8 状态栏图标仍然不显示的根因之一。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
-                hwCursorCalibX = SettingsPreferences.getHwCursorCalibX(this)
+                cursorCalibPkg = info?.packageName ?: ""
+                hwCursorCalibX = SettingsPreferences.getHwCursorCalibX(this, cursorCalibPkg)
                 val fg = statusNotificationManager.buildForeground()
                 if (fg != null) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -2832,7 +2842,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 TAG,
                 "HWAnchor: im=(${info.insertionMarkerHorizontal},${info.insertionMarkerTop},${info.insertionMarkerBottom}) " +
                     "b0=${info.getCharacterBounds(0)} mapped=(${anchorCoords[0]},${anchorCoords[1]}) " +
-                    "screen=($screenX,$screenY) raw=($rawX) calib=$hwCursorCalibX " +
+                    "screen=($screenX,$screenY) raw=($rawX) calib=$hwCursorCalibX pkg=$cursorCalibPkg " +
                     "screenW=${resources.displayMetrics.widthPixels} screenH=${resources.displayMetrics.heightPixels}"
             )
             uiState.value = uiState.value.copy(
