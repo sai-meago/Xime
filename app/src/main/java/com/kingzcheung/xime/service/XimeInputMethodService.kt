@@ -304,7 +304,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     internal val mainHandler = Handler(Looper.getMainLooper())
 
     /** 系统状态栏常驻通知：显示当前方案 / 中英 / Alt 锁定状态。 */
-    private lateinit var statusNotificationManager: StatusNotificationManager
     
     internal val uiState = mutableStateOf(InputUIState())
     /** 悬浮键盘拖到底部"松手切换非悬浮"的提示态：拖动回调边沿写入（进入时震动一次），
@@ -725,21 +724,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         
         loadDarkModePreference()
         registerSharedPrefsListener()
-
-        // 系统状态栏常驻通知：显示当前方案 / 中英 / Alt 锁定状态。
-        // 监听 uiState 变化（snapshotFlow），仅在状态变化时刷新通知，避免频繁 notify。
-        statusNotificationManager = StatusNotificationManager(this)
-        serviceScope.launch(Dispatchers.Main) {
-            snapshotFlow {
-                Triple(
-                    uiState.value.schemaName,
-                    uiState.value.isAsciiMode,
-                    uiState.value.hwAltLocked,
-                )
-            }.distinctUntilChanged().collect { (schema, ascii, altLocked) ->
-                statusNotificationManager.update(schema, ascii, altLocked)
-            }
-        }
 
         initRimeEngine()
         
@@ -1808,29 +1792,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                 onPrevPage = { keyRouter.pageUp() },
                                 onNextPage = { keyRouter.pageDown() },
                                 onCardBoundsChanged = { rect -> updateHwCandidateCardBounds(rect) },
-                                // v9.10 触屏校准：拖动底部感应条平移光标线（Key2 无方向键，不能靠快捷键）
-                                onCursorCalibrateDrag = { dx ->
-                                    hwCursorCalibX = (hwCursorCalibX + dx.toInt()).coerceIn(-400, 400)
-                                    refreshCursorLine(showToast = false)
-                                },
-                                onCursorCalibrateEnd = {
-                                    SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, cursorCalibPkg, hwCursorCalibX)
-                                    FileLogger.w(TAG, "cursorCalib(touch): x=${hwCursorCalibX}px")
-                                    Toast.makeText(
-                                        this@XimeInputMethodService,
-                                        "光标线校准 X: ${if (hwCursorCalibX >= 0) "+" else ""}${hwCursorCalibX}px\n（继续拖动可微调 · 双击底部复位）",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                },
-                                onCursorCalibrateReset = {
-                                    hwCursorCalibX = 0
-                                    SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, cursorCalibPkg, 0)
-                                    refreshCursorLine()
-                                },
-                                // v9.12：状态栏被 ROM 全局隐藏通知图标，状态改在底栏显示
-                                statusText = "${state.schemaName.ifBlank { "—" }} · " +
-                                    "${if (state.isAsciiMode) "英" else "中"} · " +
-                                    "${if (state.hwAltLocked) "ALT●" else "ALT○"}",
                             )
                         } else {
                         // 非浮动：背景与键盘内容同区域，贴底覆盖键盘内容高度 + 底部导航栏留白，
@@ -2191,11 +2152,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val e = event ?: return super.onKeyDown(keyCode, event)
-        // 状态栏 Alt 图标：物理 Alt 按下（按住或点按）时，状态栏额外显示一个 Alt 小图标
-        // （第二通知），松开/解锁时在 onKeyUp 关闭。与输入法图标并存。
-        if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT || e.isAltPressed) {
-            if (::statusNotificationManager.isInitialized) statusNotificationManager.setAltPressed(true)
-        }
         // 物理 Shift 单击切中英文的组合检测：Shift 按下重置标记，期间任何其他键按下即视为组合
         // （如 Shift+字母大写），抬起时不再触发切换。
         if (isShiftKeyCode(keyCode)) {
@@ -2207,28 +2163,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 否则字母会被当作拼音吞掉（如 Ctrl+C 变成向引擎输入 c，复制失效）。
         // 执行链路与软键盘工具栏按钮一致（performEditorMenuAction）。
         if (e.isCtrlPressed) {
-            // v9.9：光标竖线手动校准捷径——Ctrl+Alt+←/→ 微调偏移（±8px，按 Shift 精
-            // 调 ±1px），Ctrl+Alt+Enter 归零。必须 Ctrl+Alt 同按，避免误触；在编辑快捷键
-            // 之前拦截，否则会被“交还系统”吞掉。解决宿主 App 上报坐标恒定偏右的问题。
-            if (hasHardwareKeyboard &&
-                (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
-                    keyCode == KeyEvent.KEYCODE_ENTER) &&
-                (e.isAltPressed || hwAltLockOn)
-            ) {
-                when (keyCode) {
-                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        val step = if (e.isShiftPressed) 1 else 8
-                        hwCursorCalibX = (hwCursorCalibX +
-                                (if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) step else -step))
-                            .coerceIn(-400, 400)
-                    }
-                    KeyEvent.KEYCODE_ENTER -> hwCursorCalibX = 0
-                }
-                SettingsPreferences.setHwCursorCalibX(this, cursorCalibPkg, hwCursorCalibX)
-                refreshCursorLine()
-                FileLogger.w(TAG, "cursorCalib: x=${hwCursorCalibX}px")
-                return true
-            }
             val actionId = when (keyCode) {
                 KeyEvent.KEYCODE_C -> android.R.id.copy
                 KeyEvent.KEYCODE_X -> android.R.id.cut
@@ -2364,10 +2298,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     hwLastAltUpAt = now
                 }
             }
-            // 顶部状态栏同步 Alt 锁定状态
+            // 同步 Alt 锁定状态
             uiState.value = uiState.value.copy(hwAltLocked = hwAltLockOn)
-            // 状态栏 Alt 图标：松开后若仍处于锁定态则保留图标，否则关闭
-            if (::statusNotificationManager.isInitialized) statusNotificationManager.setAltPressed(hwAltLockOn)
             return true
         }
         // 物理 Shift 单击（按下到抬起间无其他按键）切换中英文，与 PC 中文输入法习惯一致；
@@ -2463,12 +2395,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        // v9.11：切换宿主 App 时同步该 App 自己的光标校准值（按包名隔离）
-        val pkg = attribute?.packageName ?: ""
-        if (pkg != cursorCalibPkg) {
-            cursorCalibPkg = pkg
-            hwCursorCalibX = SettingsPreferences.getHwCursorCalibX(this, pkg)
-        }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         loadDarkModePreference()
 
@@ -2695,16 +2621,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** 硬件候选栏卡片实测矩形（窗口坐标）：onComputeInsets 触摸区唯一真源；null=卡片隐藏。 */
     private var hwCandidateCardBounds: android.graphics.Rect? = null
 
-    /** v9.11：光标竖线水平手动校准（px，按宿主 App 分别记忆）——某些 App（如“另一个我”）
-     *  上报 CursorAnchorInfo 坐标不可靠（插入点不变时 x 能漂移上百像素），只能由用户在触屏上拖动校准。
-     *  校准值以宿主包名为键持久化于 SettingsPreferences，互不影响。 */
-    private var hwCursorCalibX = 0
-    /** 当前宿主 App 包名（校准值归属键）。 */
-    private var cursorCalibPkg = ""
 
-    /** 上一次宿主上报的原始锚点（未加校准），用于校准变更时立即重绘竖线。 */
-    private var lastRawCursorX = 0
-    private var lastRawCursorY = 0
 
     /** 物理键盘 Sym 键：紧凑模式下开/关屏幕符号面板（面板可见、可触屏点选上屏）。 */
     private fun toggleHwSymbolPanel() {
@@ -2758,33 +2675,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        // Android 15：普通 notify() 的 IME 通知会被系统压掉不在状态栏显示图标。
-        // 改用前台服务通知（specialUse 类型）——系统保证前台服务通知在状态栏占位。
-        // v9.9 修正：systemExempted 仅限设备管理员等系统豁免场景，普通 App 调用会抛
-        // SecurityException 被下方 catch 静默吞掉——这正是 v9.8 状态栏图标仍然不显示的根因之一。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                cursorCalibPkg = info?.packageName ?: ""
-                hwCursorCalibX = SettingsPreferences.getHwCursorCalibX(this, cursorCalibPkg)
-                val fg = statusNotificationManager.buildForeground()
-                if (fg != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        startForeground(
-                            StatusNotificationManager.FG_NOTIFICATION_ID,
-                            fg,
-                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                        )
-                    } else {
-                        startForeground(StatusNotificationManager.FG_NOTIFICATION_ID, fg)
-                    }
-                    FileLogger.w(TAG, "FGS: startForeground type=specialUse OK")
-                } else {
-                    FileLogger.w(TAG, "FGS: skipped (no notification permission)")
-                }
-            } catch (e: Exception) {
-                FileLogger.w(TAG, "FGS: startForeground failed: ${e.message}")
-            }
-        }
         info?.let { updateEnterKeyText(it) }
         hasHardwareKeyboard = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this) &&
             resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
@@ -2835,20 +2725,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             if (anchorCoords.any(Float::isNaN)) return
             info.matrix.mapPoints(anchorCoords)
             val screenY = anchorCoords[1].toInt().coerceIn(0, resources.displayMetrics.heightPixels)
-            // v9.9：先存原始（未校准）坐标，再叠加用户校准偏移（Ctrl+Alt+←/→ 可调）
-            val rawX = anchorCoords[0].toInt().coerceIn(0, resources.displayMetrics.widthPixels)
-            lastRawCursorX = rawX
-            lastRawCursorY = screenY
-            val screenX = (rawX + hwCursorCalibX).coerceIn(0, resources.displayMetrics.widthPixels)
-            // 光标锚点诊断日志（v9.7+，v9.9 通过通知栏「诊断日志」按钮直接分享）：
-            // 定位“另一个我”等 App 上报坐标偏差（竖线恒定偏右约 17~18% 屏宽）。
-            FileLogger.w(
-                TAG,
-                "HWAnchor: im=(${info.insertionMarkerHorizontal},${info.insertionMarkerTop},${info.insertionMarkerBottom}) " +
-                    "b0=${info.getCharacterBounds(0)} mapped=(${anchorCoords[0]},${anchorCoords[1]}) " +
-                    "screen=($screenX,$screenY) raw=($rawX) calib=$hwCursorCalibX pkg=$cursorCalibPkg " +
-                    "screenW=${resources.displayMetrics.widthPixels} screenH=${resources.displayMetrics.heightPixels}"
-            )
+            val screenX = anchorCoords[0].toInt().coerceIn(0, resources.displayMetrics.widthPixels)
             uiState.value = uiState.value.copy(
                 cursorX = screenX,
                 cursorY = screenY,
@@ -2856,22 +2733,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             )
         } catch (e: Exception) {
             FileLogger.e(TAG, "onUpdateCursorAnchorInfo failed", e)
-        }
-    }
-
-    /** v9.10：立即按当前校准值重绘光标竖线（宿主未主动重报锚点时）；showToast 时提示当前偏移。 */
-    private fun refreshCursorLine(showToast: Boolean = true) {
-        if (lastRawCursorX > 0 || lastRawCursorY > 0) {
-            val w = resources.displayMetrics.widthPixels
-            val nx = (lastRawCursorX + hwCursorCalibX).coerceIn(0, w)
-            uiState.value = uiState.value.copy(cursorX = nx, cursorY = lastRawCursorY, cursorVisible = true)
-        }
-        if (showToast) {
-            Toast.makeText(
-                this,
-                "光标线校准 X: ${if (hwCursorCalibX >= 0) "+" else ""}${hwCursorCalibX}px\n（拖动底部可调 · 双击复位）",
-                Toast.LENGTH_SHORT,
-            ).show()
         }
     }
 
@@ -3297,9 +3158,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         com.kingzcheung.xime.handwriting.HandwritingEngine.release()
         ExtensionManager.release()
         com.kingzcheung.xime.association.NativeOnnxEngine.releaseSharedEnv()
-        if (::statusNotificationManager.isInitialized) {
-            statusNotificationManager.cancel()
-        }
         serviceScope.cancel()
         keyProcessingDispatcher.close()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)

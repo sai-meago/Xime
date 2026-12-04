@@ -77,15 +77,6 @@ fun HardwareKeyboardCandidateBar(
     onNextPage: (() -> Unit)? = null,
     /** 卡片窗口坐标矩形上报（onComputeInsets 触摸区）；卡片隐藏时回调 null。 */
     onCardBoundsChanged: ((android.graphics.Rect?) -> Unit)? = null,
-    /** v9.10：空闲光标线触屏校准——水平拖动增量回调（px，正值=右移）。 */
-    onCursorCalibrateDrag: ((Float) -> Unit)? = null,
-    /** 拖动结束（松手）：服务端持久化校准值并提示。 */
-    onCursorCalibrateEnd: (() -> Unit)? = null,
-    /** 双击底部感应条：复位校准。 */
-    onCursorCalibrateReset: (() -> Unit)? = null,
-    /** v9.12：状态文本（方案 · 中英 · ALT），空闲态显示在底栏右下角。
-     *  该 ROM 状态栏隐藏所有应用图标（截图证实），故用底栏文字替代状态栏图标提示。 */
-    statusText: String = "",
 ) {
     // 空闲（无候选/无编码）时不再隐藏候选卡：保持渲染以显示光标竖线，点击输入框即有焦点反馈。
 
@@ -194,9 +185,11 @@ fun HardwareKeyboardCandidateBar(
                 .onSizeChanged { actualCardHeight = it.height }
                 .onGloballyPositioned { coords ->
                     onCardBoundsChanged?.let { cb ->
-                        // v9.10：空闲态由底部校准感应条接管触摸区（见同层 idle 条），
-                        // 此处只上报非空闲卡片矩形，避免把感应条区域覆盖成透传。
-                        if (!isIdle) {
+                        // 空闲态（仅光标竖线、无背景）不占触摸区：回调 null 让触摸穿透，
+                        // 避免透明卡片拦截宿主输入框的点击。
+                        if (isIdle) {
+                            cb(null)
+                        } else {
                             val r = coords.boundsInWindow()
                             cb(
                                 android.graphics.Rect(
@@ -325,55 +318,5 @@ fun HardwareKeyboardCandidateBar(
             }
         }
 
-        if (isIdle) {
-            // v9.10 触屏校准（替代不存在的 Ctrl+Alt+方向键）：空闲态底部透明感应条，
-            // 左右拖动直接平移光标竖线（实时预览），松手保存；双击复位。
-            // 感应条同时把自己上报为触摸区（onCardBoundsChanged），保证手势能进来。
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(100.dp)
-                    .onGloballyPositioned { coords ->
-                        val r = coords.boundsInWindow()
-                        onCardBoundsChanged?.invoke(
-                            android.graphics.Rect(
-                                r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt()
-                            )
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = { onCursorCalibrateEnd?.invoke() },
-                            onDragCancel = { onCursorCalibrateEnd?.invoke() },
-                        ) { change, dragAmount ->
-                            change.consume()
-                            onCursorCalibrateDrag?.invoke(dragAmount)
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        detectTapGestures(onDoubleTap = { onCursorCalibrateReset?.invoke() })
-                    }
-            ) {
-                Text(
-                    "↔ 拖动校准光标线 · 双击复位",
-                    fontSize = 10.sp,
-                    color = candidateTextColor.copy(alpha = 0.45f),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 32.dp),
-                )
-                if (statusText.isNotEmpty()) {
-                    Text(
-                        statusText,
-                        fontSize = 11.sp,
-                        color = candidateTextColor.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 12.dp, bottom = 32.dp),
-                    )
-                }
-            }
-        }
     }
 }
