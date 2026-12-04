@@ -1827,6 +1827,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                     SettingsPreferences.setHwCursorCalibX(this@XimeInputMethodService, cursorCalibPkg, 0)
                                     refreshCursorLine()
                                 },
+                                // v9.12：状态栏被 ROM 全局隐藏通知图标，状态改在底栏显示
+                                statusText = "${state.schemaName.ifBlank { "—" }} · " +
+                                    "${if (state.isAsciiMode) "英" else "中"} · " +
+                                    "${if (state.hwAltLocked) "ALT●" else "ALT○"}",
                             )
                         } else {
                         // 非浮动：背景与键盘内容同区域，贴底覆盖键盘内容高度 + 底部导航栏留白，

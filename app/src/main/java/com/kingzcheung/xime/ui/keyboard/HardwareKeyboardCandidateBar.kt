@@ -83,6 +83,9 @@ fun HardwareKeyboardCandidateBar(
     onCursorCalibrateEnd: (() -> Unit)? = null,
     /** 双击底部感应条：复位校准。 */
     onCursorCalibrateReset: (() -> Unit)? = null,
+    /** v9.12：状态文本（方案 · 中英 · ALT），空闲态显示在底栏右下角。
+     *  该 ROM 状态栏隐藏所有应用图标（截图证实），故用底栏文字替代状态栏图标提示。 */
+    statusText: String = "",
 ) {
     // 空闲（无候选/无编码）时不再隐藏候选卡：保持渲染以显示光标竖线，点击输入框即有焦点反馈。
 
@@ -360,6 +363,16 @@ fun HardwareKeyboardCandidateBar(
                         .align(Alignment.BottomStart)
                         .padding(start = 10.dp, bottom = 32.dp),
                 )
+                if (statusText.isNotEmpty()) {
+                    Text(
+                        statusText,
+                        fontSize = 11.sp,
+                        color = candidateTextColor.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp, bottom = 32.dp),
+                    )
+                }
             }
         }
     }
