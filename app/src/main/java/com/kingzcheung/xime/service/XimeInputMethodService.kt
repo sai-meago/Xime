@@ -705,6 +705,39 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         savedStateRegistryController.performRestore(null)
         window.window?.decorView?.setViewTreeLifecycleOwner(this)
         window.window?.decorView?.setViewTreeSavedStateRegistryOwner(this)
+
+        // 【探针 v9.14】键盘触摸板上滑手势可达性测试：在 IME 的各层视图挂监听器，
+        // 任何 MotionEvent（触控板/鼠标/手势）到达都写日志。验证 ZKrab ROM 的
+        // touch_keypad（deviceType=touchPad）事件会不会派发给第三方 IME 窗口。
+        fun probeDescribe(e: android.view.MotionEvent): String {
+            return "action=0x${Integer.toHexString(e.actionMasked)} src=0x${Integer.toHexString(e.source)} " +
+                "classify=${e.classification} tool=${e.toolType} " +
+                "pos=(${e.x.toInt()},${e.y.toInt()}) raw=(${e.rawX.toInt()},${e.rawY.toInt()}) " +
+                " AXIS_VSCROLL=${e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)} " +
+                "AXIS_HSCROLL=${e.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)} " +
+                "AXIS_GENERIC_1=${e.getAxisValue(android.view.MotionEvent.AXIS_GENERIC_1)}"
+        }
+        val probeRoot = window.window?.decorView
+        probeRoot?.setOnGenericMotionListener { _, e ->
+            FileLogger.w(TAG, "Probe[decor genericMotion] ${probeDescribe(e)}")
+            false
+        }
+        probeRoot?.setOnHoverListener { _, e ->
+            FileLogger.w(TAG, "Probe[decor hover] ${probeDescribe(e)}")
+            false
+        }
+        keyboardContainer.setOnGenericMotionListener { _, e ->
+            FileLogger.w(TAG, "Probe[container genericMotion] ${probeDescribe(e)}")
+            false
+        }
+        keyboardContainer.setOnHoverListener { _, e ->
+            FileLogger.w(TAG, "Probe[container hover] ${probeDescribe(e)}")
+            false
+        }
+        keyboardContainer.setOnTouchListener { _, e ->
+            FileLogger.w(TAG, "Probe[container touch] ${probeDescribe(e)}")
+            false
+        }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         
@@ -724,6 +757,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         
         loadDarkModePreference()
         registerSharedPrefsListener()
+
+        // 探针版临时：恢复常驻通知+「诊断日志」按钮，用于分享键盘手势探针日志
+        statusNotificationManager = StatusNotificationManager(this)
+        serviceScope.launch(Dispatchers.Main) {
+            snapshotFlow {
+                Triple(
+                    uiState.value.schemaName,
+                    uiState.value.isAsciiMode,
+                    uiState.value.hwAltLocked,
+                )
+            }.distinctUntilChanged().collect { (schema, ascii, altLocked) ->
+                statusNotificationManager.update(schema, ascii, altLocked)
+            }
+        }
 
         initRimeEngine()
         
@@ -2604,6 +2651,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     
     private val highlightIndex = mutableIntStateOf(0)
 
+    /** 探针版临时：诊断日志分享入口（通知按钮）。 */
+    private lateinit var statusNotificationManager: StatusNotificationManager
+
     /** 硬件 Alt 软锁定（双击 Alt 开启键帽副字符模式；Key2 等机型驱动不下发 META_ALT_LOCKED 的兜底）。 */
     private var hwAltLockOn = false
 
@@ -2675,6 +2725,24 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        // 探针版临时：前台服务通知（诊断日志按钮入口）
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val fg = statusNotificationManager.buildForeground()
+                if (fg != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(
+                            StatusNotificationManager.FG_NOTIFICATION_ID,
+                            fg,
+                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                        )
+                    } else {
+                        startForeground(StatusNotificationManager.FG_NOTIFICATION_ID, fg)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
         info?.let { updateEnterKeyText(it) }
         hasHardwareKeyboard = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this) &&
             resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS

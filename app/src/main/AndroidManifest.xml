@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 探针版临时：specialUse 前台服务（诊断日志入口）。正式版移除 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     
     <application
         android:name=".XimeApplication"
@@ -45,8 +48,12 @@
         <service
             android:name=".service.XimeInputMethodService"
             android:exported="true"
+            android:foregroundServiceType="specialUse"
             android:label="@string/ime_service_label"
             android:permission="android.permission.BIND_INPUT_METHOD">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="ime_probe_log_share" />
             <intent-filter>
                 <action android:name="android.view.InputMethod" />
             </intent-filter>
