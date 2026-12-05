@@ -706,45 +706,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         window.window?.decorView?.setViewTreeLifecycleOwner(this)
         window.window?.decorView?.setViewTreeSavedStateRegistryOwner(this)
 
-        // 【飞字 v9.15】键盘上滑选字：ZKrab ROM 把 Key2 键盘触摸面板配置为
-        // touchPad 输入设备，键盘滑动可能以 MotionEvent 形式派发到 IME 窗口。
-        // 在各层视图挂监听器，检测到「向上滑」即上屏第一个候选（无候选时提示）。
-        // 若事件根本不到达 IME 窗口，则此功能静默无效——那说明该 ROM 只把
-        // 手势给 BlackBerry 系键盘，需要 root 方案（Magisk/APatch 读 evdev）。
-        fun probeDescribe(e: android.view.MotionEvent): String {
-            return "action=0x${Integer.toHexString(e.actionMasked)} src=0x${Integer.toHexString(e.source)} " +
-                "classify=${e.classification} tool=${e.getToolType(0)} " +
-                "pos=(${e.x.toInt()},${e.y.toInt()}) raw=(${e.rawX.toInt()},${e.rawY.toInt()}) " +
-                " AXIS_VSCROLL=${e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)} " +
-                "AXIS_HSCROLL=${e.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)} " +
-                "AXIS_GENERIC_1=${e.getAxisValue(android.view.MotionEvent.AXIS_GENERIC_1)}"
-        }
-        val probeRoot = window.window?.decorView
-        probeRoot?.setOnGenericMotionListener { _, e ->
-            FileLogger.w(TAG, "Probe[decor genericMotion] ${probeDescribe(e)}")
-            handleKeyboardSwipe(e)
-            false
-        }
-        probeRoot?.setOnHoverListener { _, e ->
-            FileLogger.w(TAG, "Probe[decor hover] ${probeDescribe(e)}")
-            handleKeyboardSwipe(e)
-            false
-        }
-        keyboardContainer.setOnGenericMotionListener { _, e ->
-            FileLogger.w(TAG, "Probe[container genericMotion] ${probeDescribe(e)}")
-            handleKeyboardSwipe(e)
-            false
-        }
-        keyboardContainer.setOnHoverListener { _, e ->
-            FileLogger.w(TAG, "Probe[container hover] ${probeDescribe(e)}")
-            handleKeyboardSwipe(e)
-            false
-        }
-        keyboardContainer.setOnTouchListener { _, e ->
-            FileLogger.w(TAG, "Probe[container touch] ${probeDescribe(e)}")
-            handleKeyboardSwipe(e)
-            false
-        }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         
@@ -1629,6 +1590,45 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 气泡落在容器顶边之外——关闭容器裁剪，气泡才能画进 inputArea 的空白区。
         // 仅影响越界绘制裁剪，不触碰容器高度/insets 计算路径。
         keyboardContainer.clipChildren = false
+
+        // 【飞字 v9.15】键盘上滑选字：ZKrab ROM 把 Key2 键盘触摸面板配置为
+        // touchPad 输入设备，键盘滑动可能以 MotionEvent 派发到 IME 窗口。
+        // 在视图层挂监听器，检测「向上滑」→ 上屏第一个候选（Toast 反馈）。
+        // 注意：必须在 keyboardContainer 初始化之后挂载（onCreate 阶段会崩）。
+        fun probeDescribe(e: android.view.MotionEvent): String =
+            "action=0x${Integer.toHexString(e.actionMasked)} src=0x${Integer.toHexString(e.source)} " +
+                "classify=${e.classification} tool=${e.getToolType(0)} " +
+                "pos=(${e.x.toInt()},${e.y.toInt()}) " +
+                "vscroll=${e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)} " +
+                "hscroll=${e.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)}"
+
+        window.window?.decorView?.let { decor ->
+            decor.setOnGenericMotionListener { _, e ->
+                FileLogger.w(TAG, "Probe[decor genericMotion] ${probeDescribe(e)}")
+                handleKeyboardSwipe(e)
+                false
+            }
+            decor.setOnHoverListener { _, e ->
+                FileLogger.w(TAG, "Probe[decor hover] ${probeDescribe(e)}")
+                handleKeyboardSwipe(e)
+                false
+            }
+        }
+        keyboardContainer.setOnGenericMotionListener { _, e ->
+            FileLogger.w(TAG, "Probe[container genericMotion] ${probeDescribe(e)}")
+            handleKeyboardSwipe(e)
+            false
+        }
+        keyboardContainer.setOnHoverListener { _, e ->
+            FileLogger.w(TAG, "Probe[container hover] ${probeDescribe(e)}")
+            handleKeyboardSwipe(e)
+            false
+        }
+        keyboardContainer.setOnTouchListener { _, e ->
+            FileLogger.w(TAG, "Probe[container touch] ${probeDescribe(e)}")
+            handleKeyboardSwipe(e)
+            false
+        }
 
         bottomInsetPxState.value = getActiveBottomInsetPx(window.window)
         horizontalInsetPxState.value = getActiveHorizontalInsetsPx(window.window)
