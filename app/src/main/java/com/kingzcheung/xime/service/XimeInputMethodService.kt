@@ -706,9 +706,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         window.window?.decorView?.setViewTreeLifecycleOwner(this)
         window.window?.decorView?.setViewTreeSavedStateRegistryOwner(this)
 
-        // 【探针 v9.14】键盘触摸板上滑手势可达性测试：在 IME 的各层视图挂监听器，
-        // 任何 MotionEvent（触控板/鼠标/手势）到达都写日志。验证 ZKrab ROM 的
-        // touch_keypad（deviceType=touchPad）事件会不会派发给第三方 IME 窗口。
+        // 【飞字 v9.15】键盘上滑选字：ZKrab ROM 把 Key2 键盘触摸面板配置为
+        // touchPad 输入设备，键盘滑动可能以 MotionEvent 形式派发到 IME 窗口。
+        // 在各层视图挂监听器，检测到「向上滑」即上屏第一个候选（无候选时提示）。
+        // 若事件根本不到达 IME 窗口，则此功能静默无效——那说明该 ROM 只把
+        // 手势给 BlackBerry 系键盘，需要 root 方案（Magisk/APatch 读 evdev）。
         fun probeDescribe(e: android.view.MotionEvent): String {
             return "action=0x${Integer.toHexString(e.actionMasked)} src=0x${Integer.toHexString(e.source)} " +
                 "classify=${e.classification} tool=${e.getToolType(0)} " +
@@ -720,22 +722,27 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val probeRoot = window.window?.decorView
         probeRoot?.setOnGenericMotionListener { _, e ->
             FileLogger.w(TAG, "Probe[decor genericMotion] ${probeDescribe(e)}")
+            handleKeyboardSwipe(e)
             false
         }
         probeRoot?.setOnHoverListener { _, e ->
             FileLogger.w(TAG, "Probe[decor hover] ${probeDescribe(e)}")
+            handleKeyboardSwipe(e)
             false
         }
         keyboardContainer.setOnGenericMotionListener { _, e ->
             FileLogger.w(TAG, "Probe[container genericMotion] ${probeDescribe(e)}")
+            handleKeyboardSwipe(e)
             false
         }
         keyboardContainer.setOnHoverListener { _, e ->
             FileLogger.w(TAG, "Probe[container hover] ${probeDescribe(e)}")
+            handleKeyboardSwipe(e)
             false
         }
         keyboardContainer.setOnTouchListener { _, e ->
             FileLogger.w(TAG, "Probe[container touch] ${probeDescribe(e)}")
+            handleKeyboardSwipe(e)
             false
         }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
@@ -2671,6 +2678,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** 硬件候选栏卡片实测矩形（窗口坐标）：onComputeInsets 触摸区唯一真源；null=卡片隐藏。 */
     private var hwCandidateCardBounds: android.graphics.Rect? = null
 
+    /** 飞字（v9.15）：键盘触摸板上滑检测状态。 */
+    private var kbSwipeStartY = -1f
+    private var kbSwipeTriggered = false
+    private var kbLastY = -1f
+    private var kbLastSwipeAt = 0L
+
 
 
     /** 物理键盘 Sym 键：紧凑模式下开/关屏幕符号面板（面板可见、可触屏点选上屏）。 */
@@ -2801,6 +2814,69 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             )
         } catch (e: Exception) {
             FileLogger.e(TAG, "onUpdateCursorAnchorInfo failed", e)
+        }
+    }
+
+    /**
+     * 飞字（v9.15）：键盘触摸板向上滑 → 上屏第一个候选。
+     *
+     * 说明：ZKrab ROM 把 Key2 键盘触摸面板（touch_keypad）配置为 touchPad，
+     * 事件可能以 ACTION_MOVE/HOVER_MOVE 或 AXIS_VSCROLL 到达 IME 窗口；
+     * 三种形态都兼容。若 ROM 只把该手势派发给 BlackBerry 系键盘，
+     * 此处将永远收不到事件（静默无效），需改 root + evdev 方案。
+     */
+    private fun handleKeyboardSwipe(e: android.view.MotionEvent) {
+        try {
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    kbSwipeStartY = e.y
+                    kbLastY = e.y
+                    kbSwipeTriggered = false
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val scrollUp = e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL) < -1f
+                    val movedUp = kbSwipeStartY >= 0f && (kbSwipeStartY - e.y) > 80f
+                    if (!kbSwipeTriggered && (movedUp || scrollUp)) {
+                        kbSwipeTriggered = true
+                        triggerSwipeCommit()
+                    }
+                    kbLastY = e.y
+                }
+                android.view.MotionEvent.ACTION_HOVER_MOVE -> {
+                    // 触摸板 pointer 模式：无按下，只有悬停移动；按两次采样间的位移判断上滑
+                    if (kbLastY >= 0f && (kbLastY - e.y) > 60f) {
+                        triggerSwipeCommit()
+                    }
+                    kbLastY = e.y
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    kbSwipeStartY = -1f
+                    kbSwipeTriggered = false
+                    kbLastY = -1f
+                }
+            }
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "handleKeyboardSwipe failed: ${ex.message}")
+        }
+    }
+
+    /** 上滑上屏：选第一个候选。带 Toast 反馈，便于用户确认手势是否生效。 */
+    private fun triggerSwipeCommit() {
+        val now = System.currentTimeMillis()
+        if (now - kbLastSwipeAt < 400L) return // 同一手势防抖
+        kbLastSwipeAt = now
+        val candidates = candidateState.value.candidates
+        if (candidates.isEmpty()) {
+            FileLogger.w(TAG, "swipe: no candidate")
+            return
+        }
+        try {
+            keyRouter.selectCandidate(0)
+            FileLogger.w(TAG, "swipe: commit candidate[0]=${candidates[0]}")
+            Toast.makeText(this, "上滑选字：${candidates[0]}", Toast.LENGTH_SHORT).show()
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "swipe commit failed: ${ex.message}")
         }
     }
 
