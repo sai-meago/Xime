@@ -711,7 +711,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // touch_keypad（deviceType=touchPad）事件会不会派发给第三方 IME 窗口。
         fun probeDescribe(e: android.view.MotionEvent): String {
             return "action=0x${Integer.toHexString(e.actionMasked)} src=0x${Integer.toHexString(e.source)} " +
-                "classify=${e.classification} tool=${e.toolType} " +
+                "classify=${e.classification} tool=${e.getToolType(0)} " +
                 "pos=(${e.x.toInt()},${e.y.toInt()}) raw=(${e.rawX.toInt()},${e.rawY.toInt()}) " +
                 " AXIS_VSCROLL=${e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)} " +
                 "AXIS_HSCROLL=${e.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)} " +
