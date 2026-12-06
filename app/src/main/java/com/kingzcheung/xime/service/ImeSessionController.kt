@@ -8,7 +8,7 @@ import com.kingzcheung.xime.settings.SchemaManager
 import com.kingzcheung.xime.settings.SettingsPreferences
 import com.kingzcheung.xime.ui.keyboard.isT9Schema
 import com.kingzcheung.xime.ui.keyboard.isHandwritingSchema
-import com.kingzcheung.xime.util.FileLogger
+import FileLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -329,6 +329,25 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
             preeditCaretPos = displayCaretOffset(displayText, result.inputText)
         )
         service.uiState.value = service.uiState.value.copy(isAsciiMode = isAsciiMode)
+        // v9.20 候选栏偶发不显示修复：候选非空但紧凑模式尚未生效（首次弹出输入法时
+        // configuration.keyboard 可能延迟就绪，isCompact=false → 候选栏不渲染路径）。
+        // 在候选生产出口做防御性重估：isComposing 且界面还没进入 compact → 立即重估并写回。
+        if (isComposing && displayCandidates.isNotEmpty() && !service.uiState.value.isCompact) {
+            try {
+                val wasCompact = service.uiState.value.isCompact
+                service.reapplyCompactModeSafely("candidate-present")
+                if (!wasCompact && service.uiState.value.isCompact) {
+                    FileLogger.w(
+                        "ImeSession",
+                        "candidateBar: compact recovered on candidate-present (likely late configuration)"
+                    )
+                }
+            } catch (ex: Exception) {
+                FileLogger.w(
+                    "ImeSession", "candidateBar: compact reapply failed: ${ex.message}"
+                )
+            }
+        }
         // 展开态时刷新跨页全量候选并重置页码（编码已变化）
         service.refreshExpandedCandidates()
         // 候选展开页：编码删空（候选与联想均空）时自动收起，不留空页

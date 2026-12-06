@@ -2631,6 +2631,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private var kbSwipeStartX = -1f
     private var kbSwipeTriggered = false
     private var kbSwipeInvalid = false
+    /** 当前手势模式（KB_SWIPE_*）。 */
+    private var kbSwipeMode = KB_SWIPE_NONE
+    /** 拂除模式已删字数（抬手时提示）。 */
+    private var kbWipeDeleted = 0
     private var kbLastY = -1f
     private var kbLastSwipeAt = 0L
     /** 最近一次按键时间（防误触：打字期间的手指位移不算上滑）。 */
@@ -2774,14 +2778,31 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         if (!hwSwipeSelectEnabled) return super.onGenericMotionEvent(event)
         val fromKbTouchpad = e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) ||
             e.isFromSource(android.view.InputDevice.SOURCE_TOUCH_NAVIGATION)
+        if (!fromKbTouchpad) return super.onGenericMotionEvent(event)
         val composing = candidateState.value.isComposing &&
             candidateState.value.candidates.isNotEmpty()
-        if (!fromKbTouchpad || !composing) {
-            kbSwipeTriggered = false
-            return super.onGenericMotionEvent(event)
+        // 打字中（有候选）：拦截手势流，抬手才判定（上滑选字 / 左滑清编码）
+        // 非打字：仅在识别出左滑后接管（拂除删字），纵向放行保持页面滚动
+        if (!composing && kbSwipeMode == KB_SWIPE_NONE) {
+            // 先看是否左滑起手：横向位移超过识别门槛后进入拂除模式
+            val dx = e.x - kbSwipeStartX
+            if (e.actionMasked == android.view.MotionEvent.ACTION_MOVE &&
+                kbSwipeStartX >= 0f && dx < -swipeIdentifyFor(e)
+            ) {
+                kbSwipeMode = KB_SWIPE_WIPE
+                kbWipeDeleted = 0
+            } else if (e.actionMasked == android.view.MotionEvent.ACTION_UP ||
+                e.actionMasked == android.view.MotionEvent.ACTION_CANCEL
+            ) {
+                kbSwipeMode = KB_SWIPE_NONE
+                kbSwipeStartX = -1f; kbSwipeStartY = -1f; kbLastY = -1f
+                kbWipeDeleted = 0
+                return super.onGenericMotionEvent(event)
+            } else {
+                return super.onGenericMotionEvent(event)
+            }
         }
-        // v9.19：改为「抬手才判定」——打字过程中手指换位再也不会半途触发；
-        // 且手势开始前 200ms 内 / 手势期间有按键 → 本次作废（真打字时几乎每 0.3s 就有按键）。
+        // v9.19：抬手才判定 + 按键否决；v9.20：左滑改为黑莓式拂除（滑动实时删）
         when (e.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN,
             android.view.MotionEvent.ACTION_POINTER_DOWN -> {
@@ -2790,62 +2811,97 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 kbLastY = e.y
                 kbSwipeTriggered = false
                 kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
+                kbSwipeMode = if (composing) KB_SWIPE_COMPOSING else KB_SWIPE_NONE
+                kbWipeDeleted = 0
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                // 只在 ACTION_UP 时判定，这里仅记录终点
+                // 拂除模式（非打字态删字）：实时删，每滑过 8% 键宽删 1 字
+                if (kbSwipeMode == KB_SWIPE_WIPE && !kbSwipeInvalid) {
+                    wipeDeleteProgress(e)
+                }
                 kbLastY = e.y
             }
             android.view.MotionEvent.ACTION_UP,
             android.view.MotionEvent.ACTION_POINTER_UP -> {
-                if (!kbSwipeInvalid) {
+                if (!kbSwipeInvalid && kbSwipeMode == KB_SWIPE_COMPOSING) {
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
                     val thrY = swipeThresholdFor(e)
                     val thrX = swipeHThresholdFor(e)
+                    // v9.20 垂直约束放宽 0.6→0.85、门槛 12%→8%（修复左滑无反应）
                     when {
-                        // 上滑（垂直主导）→ 按水平区域选对应候选
-                        dy > thrY && kotlin.math.abs(dx) < dy * 0.8f -> triggerSwipeCommit(e)
-                        // 左滑（水平主导）→ 清空编码重新打
-                        dx < -thrX && kotlin.math.abs(dy) < kotlin.math.abs(dx) * 0.6f ->
+                        dy > thrY && kotlin.math.abs(dx) < dy * 0.85f -> triggerSwipeCommit(e)
+                        dx < -thrX && kotlin.math.abs(dy) < kotlin.math.abs(dx) * 0.85f ->
                             clearBySwipeLeft()
+                        else -> FileLogger.w(
+                            TAG, "swipeLeft: dx=${dx.toInt()} dy=${dy.toInt()} " +
+                                "thrX=${-thrX.toInt()} thrY=${thrY.toInt()} no-match"
+                        )
+                    }
+                } else if (kbSwipeMode == KB_SWIPE_WIPE) {
+                    if (kbWipeDeleted > 0) {
+                        Toast.makeText(this, "拂除 $kbWipeDeleted 字", Toast.LENGTH_SHORT).show()
+                        FileLogger.w(TAG, "wipe: released, deleted=$kbWipeDeleted")
                     }
                 }
                 kbSwipeTriggered = false
                 kbSwipeInvalid = false
+                kbSwipeMode = KB_SWIPE_NONE
                 kbSwipeStartY = -1f
                 kbSwipeStartX = -1f
                 kbLastY = -1f
+                kbWipeDeleted = 0
             }
             android.view.MotionEvent.ACTION_CANCEL -> {
                 kbSwipeTriggered = false
                 kbSwipeInvalid = false
+                kbSwipeMode = KB_SWIPE_NONE
                 kbSwipeStartY = -1f
                 kbSwipeStartX = -1f
                 kbLastY = -1f
+                kbWipeDeleted = 0
             }
         }
         return true
     }
 
-    /** 左滑清空阈值（设备 X 量程比例，12% ≈ 键盘上挪过一到两列）。 */
+    /** 左滑模式常量：无/组词中（抬手判定）/拂除（实时删）。 */
+    private companion object {
+        const val KB_SWIPE_NONE = 0
+        const val KB_SWIPE_COMPOSING = 1
+        const val KB_SWIPE_WIPE = 2
+    }
+
+    /** 左滑识别门槛（X 量程 8%；比触发门槛略高，防止误入拂除）。 */
+    private fun swipeIdentifyFor(e: android.view.MotionEvent): Float {
+        val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
+        val span = xRange?.let { it.max - it.min } ?: 0f
+        return if (span > 1f) span * 0.08f
+        else resources.displayMetrics.widthPixels * 0.08f
+    }
+
+    /** 左滑触发/删除步进阈值（X 量程 8%）。 */
     private fun swipeHThresholdFor(e: android.view.MotionEvent): Float {
         val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
         val span = xRange?.let { it.max - it.min } ?: 0f
-        return if (span > 1f) span * 0.12f
-        else resources.displayMetrics.widthPixels * 0.12f
+        return if (span > 1f) span * 0.08f
+        else resources.displayMetrics.widthPixels * 0.08f
     }
 
-    /** 左滑清空：清掉当前输入编码（已上屏文字不动），重新开始输入。 */
-    private fun clearBySwipeLeft() {
-        val now = System.currentTimeMillis()
-        if (now - kbLastSwipeAt < 400L) return
-        kbLastSwipeAt = now
-        try {
-            rimeEngine.clearComposition()
-            FileLogger.w(TAG, "swipeLeft: clear composition")
-            Toast.makeText(this, "已清空，重新输入", Toast.LENGTH_SHORT).show()
-        } catch (ex: Exception) {
-            FileLogger.w(TAG, "swipeLeft clear failed: ${ex.message}")
+    /** 拂除进度：从进入拂除起每滑过 thrX 删 1 字（黑莓式，划多远删多少）。 */
+    private fun wipeDeleteProgress(e: android.view.MotionEvent) {
+        val dx = kbSwipeStartX - e.x
+        val step = swipeHThresholdFor(e)
+        val want = (dx / step).toInt().coerceAtLeast(0)
+        val toDelete = want - kbWipeDeleted
+        if (toDelete > 0) {
+            kbWipeDeleted = want
+            try {
+                deleteBeforeCursor(toDelete)
+                FileLogger.w(TAG, "wipe: step delete $toDelete (total $kbWipeDeleted)")
+            } catch (ex: Exception) {
+                FileLogger.w(TAG, "wipe delete failed: ${ex.message}")
+            }
         }
     }
 
@@ -3101,6 +3157,27 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
         } catch (e: Exception) {
             FileLogger.e(TAG, "applyWindowBackground failed", e)
+        }
+    }
+
+    /**
+     * v9.20：候选在而候选栏不显示的防御性重估。applyCompactMode 只在
+     * isCompact 变化时写 uiState，若首次评估时 configuration.keyboard 尚未就绪
+     * （读成 NOKEYS），之后不会再有触发点。这里强制按当前状态重写。
+     */
+    internal fun reapplyCompactModeSafely(reason: String) {
+        val detectionEnabled = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this)
+        hasHardwareKeyboard = detectionEnabled &&
+            resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
+        val isCompact = detectionEnabled && hasHardwareKeyboard
+        if (uiState.value.isCompact != isCompact) {
+            uiState.value = uiState.value.copy(isCompact = isCompact)
+            if (isCompact) {
+                window.window?.setBackgroundDrawable(
+                    android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+                )
+            }
+            FileLogger.w(TAG, "candidateBar: reapplyCompactMode($reason) $isCompact")
         }
     }
 
