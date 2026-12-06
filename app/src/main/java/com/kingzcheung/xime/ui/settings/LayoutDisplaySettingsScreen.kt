@@ -18,10 +18,12 @@ import androidx.compose.material.icons.automirrored.twotone.Comment
 import androidx.compose.material.icons.automirrored.twotone.Input
 import androidx.compose.material.icons.automirrored.twotone.ViewList
 import androidx.compose.material.icons.twotone.AlignVerticalBottom
+import androidx.compose.material.icons.twotone.ArrowUpward
 import androidx.compose.material.icons.twotone.Dialpad
 import androidx.compose.material.icons.twotone.FormatSize
 import androidx.compose.material.icons.twotone.Keyboard
 import androidx.compose.material.icons.twotone.ScreenRotation
+import androidx.compose.material.icons.twotone.Speed
 import androidx.compose.material.icons.twotone.Storefront
 import androidx.compose.material.icons.twotone.TextFields
 import androidx.compose.material.icons.twotone.ViewAgenda
@@ -73,6 +75,12 @@ fun LayoutDisplaySettingsContent(
     }
     var hwCandidateBarPinBottom by remember {
         mutableStateOf(SettingsPreferences.isHwCandidateBarPinBottom(context))
+    }
+    var hwSwipeSelectEnabled by remember {
+        mutableStateOf(SettingsPreferences.isHwSwipeSelectEnabled(context))
+    }
+    var hwSwipeSensitivity by remember {
+        mutableIntStateOf(SettingsPreferences.getHwSwipeSelectSensitivity(context))
     }
     var landscapeSplitKeyboard by remember {
         mutableStateOf(SettingsPreferences.isLandscapeSplitKeyboardEnabled(context))
@@ -149,6 +157,35 @@ fun LayoutDisplaySettingsContent(
                             SettingsPreferences.setHwCandidateBarPinBottom(context, enabled)
                         }
                     )
+                    SectionDivider()
+                    // 键盘上滑选字（飞字）：在键盘上向上滑，按滑动位置选对应候选
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.ArrowUpward,
+                        title = "键盘上滑选字",
+                        subtitle = "打字有候选时，在键盘上向上滑出字；滑在左侧选第1个、右侧选最后的",
+                        checked = hwSwipeSelectEnabled,
+                        onCheckedChange = { enabled ->
+                            hwSwipeSelectEnabled = enabled
+                            SettingsPreferences.setHwSwipeSelectEnabled(context, enabled)
+                        }
+                    )
+                    if (hwSwipeSelectEnabled) {
+                        SectionDivider()
+                        SettingsSliderItem(
+                            icon = Icons.TwoTone.Speed,
+                            title = "上滑灵敏度",
+                            valueText = "$hwSwipeSensitivity",
+                            value = hwSwipeSensitivity.toFloat(),
+                            onValueChange = { hwSwipeSensitivity = it.roundToInt() },
+                            onValueChangeFinished = {
+                                SettingsPreferences.setHwSwipeSelectSensitivity(context, hwSwipeSensitivity)
+                            },
+                            valueRange = 1f..10f,
+                            steps = 8,
+                            rangeStartLabel = "不易误触",
+                            rangeEndLabel = "轻轻一滑",
+                        )
+                    }
                     SectionDivider()
                     SettingsToggleItem(
                         icon = Icons.TwoTone.ScreenRotation,

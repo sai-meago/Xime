@@ -2625,9 +2625,13 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     /** 飞字（v9.17）：键盘触摸板上滑检测状态（事件来源 InputMethodService.onGenericMotionEvent）。 */
     private var kbSwipeStartY = -1f
+    private var kbSwipeStartX = -1f
     private var kbSwipeTriggered = false
     private var kbLastY = -1f
     private var kbLastSwipeAt = 0L
+    /** 飞字开关/灵敏度（输入法弹出时从设置读取）。 */
+    private var hwSwipeSelectEnabled = true
+    private var hwSwipeSensitivity = 5
 
 
 
@@ -2683,6 +2687,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        hwSwipeSelectEnabled = SettingsPreferences.isHwSwipeSelectEnabled(this)
+        hwSwipeSensitivity = SettingsPreferences.getHwSwipeSelectSensitivity(this)
         info?.let { updateEnterKeyText(it) }
         hasHardwareKeyboard = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this) &&
             resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
@@ -2759,6 +2765,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      */
     override fun onGenericMotionEvent(event: android.view.MotionEvent?): Boolean {
         val e = event ?: return super.onGenericMotionEvent(event)
+        if (!hwSwipeSelectEnabled) return super.onGenericMotionEvent(event)
         val fromKbTouchpad = e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) ||
             e.isFromSource(android.view.InputDevice.SOURCE_TOUCH_NAVIGATION)
         val composing = candidateState.value.isComposing &&
@@ -2767,17 +2774,23 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             kbSwipeTriggered = false
             return super.onGenericMotionEvent(event)
         }
+        // v9.18：触发阈值改为按触摸板 Y 轴量程的比例（灵敏度 1→22% .. 10→4%），
+        // 固定像素阈值对不同设备量程表现差异太大。
+        val threshold = swipeThresholdFor(e)
         when (e.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN,
             android.view.MotionEvent.ACTION_POINTER_DOWN -> {
                 kbSwipeStartY = e.y
+                kbSwipeStartX = e.x
                 kbLastY = e.y
                 kbSwipeTriggered = false
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                if (!kbSwipeTriggered && kbSwipeStartY >= 0f && (kbSwipeStartY - e.y) > 90f) {
+                if (!kbSwipeTriggered && kbSwipeStartY >= 0f &&
+                    (kbSwipeStartY - e.y) > threshold
+                ) {
                     kbSwipeTriggered = true
-                    triggerSwipeCommit()
+                    triggerSwipeCommit(e)
                 }
                 kbLastY = e.y
             }
@@ -2786,14 +2799,26 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             android.view.MotionEvent.ACTION_CANCEL -> {
                 kbSwipeTriggered = false
                 kbSwipeStartY = -1f
+                kbSwipeStartX = -1f
                 kbLastY = -1f
             }
         }
         return true
     }
 
-    /** 上滑上屏：选第一个候选。带 Toast 反馈，便于确认手势生效。 */
-    private fun triggerSwipeCommit() {
+    /** 灵敏度 → 触发阈值（设备 Y 量程比例）。量程拿不到时退回屏幕高度 8%。 */
+    private fun swipeThresholdFor(e: android.view.MotionEvent): Float {
+        val yRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_Y)
+        val span = yRange?.let { it.max - it.min } ?: 0f
+        return if (span > 1f) span * (0.24f - 0.02f * hwSwipeSensitivity)
+        else resources.displayMetrics.heightPixels * 0.08f
+    }
+
+    /**
+     * 上滑上屏：按滑动位置选择对应区域的候选（对齐黑莓飘字——滑在左侧选第 1 个、
+     * 中间选中部、右侧选最后一个）。N 个候选把触摸板 X 量程均分为 N 区。
+     */
+    private fun triggerSwipeCommit(e: android.view.MotionEvent) {
         val now = System.currentTimeMillis()
         if (now - kbLastSwipeAt < 400L) return // 防抖
         kbLastSwipeAt = now
@@ -2802,10 +2827,21 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             FileLogger.w(TAG, "swipe: no candidate")
             return
         }
+        val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
+        val xMin = xRange?.min ?: 0f
+        val xSpan = xRange?.let { it.max - it.min }?.takeIf { it > 1f }
+            ?: resources.displayMetrics.widthPixels.toFloat()
+        val frac = ((e.x - xMin) / xSpan).coerceIn(0f, 0.9999f)
+        val n = candidates.size
+        val index = (frac * n).toInt().coerceIn(0, n - 1)
         try {
-            keyRouter.selectCandidate(0)
-            FileLogger.w(TAG, "swipe: commit candidate[0]=${candidates[0]}")
-            Toast.makeText(this, "上滑选字：${candidates[0]}", Toast.LENGTH_SHORT).show()
+            keyRouter.selectCandidate(index)
+            FileLogger.w(
+                TAG,
+                "swipe: x=${e.x} xMin=$xMin xSpan=$xSpan frac=$frac n=$n -> index=$index " +
+                    "commit=${candidates[index]} sens=$hwSwipeSensitivity"
+            )
+            Toast.makeText(this, "上滑选字：${candidates[index]}", Toast.LENGTH_SHORT).show()
         } catch (ex: Exception) {
             FileLogger.w(TAG, "swipe commit failed: ${ex.message}")
         }

@@ -62,6 +62,9 @@ object SettingsPreferences {
     private const val KEY_HW_CANDIDATE_BAR_PIN_BOTTOM = "hw_candidate_bar_pin_bottom"
     /** v9.9：光标竖线水平手动校准（px），宿主App上报坐标不准时 Ctrl+Alt+←/→微调的兑底 */
     private const val KEY_HW_CURSOR_CALIB_X = "hw_cursor_calib_x"
+    /** v9.18：键盘上滑选字（飞字）开关与灵敏度（1=迟钝 .. 10=灵敏） */
+    private const val KEY_HW_SWIPE_SELECT_ENABLED = "hw_swipe_select_enabled"
+    private const val KEY_HW_SWIPE_SELECT_SENSITIVITY = "hw_swipe_select_sensitivity"
 
     // 五笔增强（WubiEnhanceManager）：状态存 prefs，custom.yaml 为派生物
     private const val KEY_WUBI_AUTO_SELECT = "wubi_auto_select"
@@ -121,6 +124,22 @@ object SettingsPreferences {
 
     fun setHwCursorCalibX(context: Context, packageName: String, value: Int) {
         getPrefs(context).edit().putInt(calibKeyFor(packageName), value).apply()
+    }
+
+    /** 键盘上滑选字（飞字）开关，默认开。 */
+    fun isHwSwipeSelectEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_SWIPE_SELECT_ENABLED, true)
+
+    fun setHwSwipeSelectEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_SWIPE_SELECT_ENABLED, enabled).apply()
+    }
+
+    /** 上滑灵敏度 1..10（10 最灵敏，触发所需滑动距离最小），默认 5。 */
+    fun getHwSwipeSelectSensitivity(context: Context): Int =
+        getPrefs(context).getInt(KEY_HW_SWIPE_SELECT_SENSITIVITY, 5).coerceIn(1, 10)
+
+    fun setHwSwipeSelectSensitivity(context: Context, value: Int) {
+        getPrefs(context).edit().putInt(KEY_HW_SWIPE_SELECT_SENSITIVITY, value.coerceIn(1, 10)).apply()
     }
 
     private fun calibKeyFor(packageName: String): String =
