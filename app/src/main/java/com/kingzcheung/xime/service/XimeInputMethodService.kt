@@ -224,6 +224,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
         /** 面板 loading 延迟显示阈值：此时间内完成的动作不显示进度条（面板高度也不变，防闪烁）。 */
         private const val TOOL_PANEL_LOADING_SHOW_DELAY_MS = 250L
+        /** 左滑手势模式：无 / 组词中（抬手判定）/ 拂除（实时删） */
+        private const val KB_SWIPE_NONE = 0
+        private const val KB_SWIPE_COMPOSING = 1
+        private const val KB_SWIPE_WIPE = 2
     }
 
     /** release 构建不输出调试日志，减少 logcat 写入开销。 */
@@ -2863,13 +2867,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
         }
         return true
-    }
-
-    /** 左滑模式常量：无/组词中（抬手判定）/拂除（实时删）。 */
-    private companion object {
-        const val KB_SWIPE_NONE = 0
-        const val KB_SWIPE_COMPOSING = 1
-        const val KB_SWIPE_WIPE = 2
     }
 
     /** 左滑识别门槛（X 量程 8%；比触发门槛略高，防止误入拂除）。 */
