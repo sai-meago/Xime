@@ -726,20 +726,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         loadDarkModePreference()
         registerSharedPrefsListener()
 
-        // 探针版临时：恢复常驻通知+「诊断日志」按钮，用于分享键盘手势探针日志
-        statusNotificationManager = StatusNotificationManager(this)
-        serviceScope.launch(Dispatchers.Main) {
-            snapshotFlow {
-                Triple(
-                    uiState.value.schemaName,
-                    uiState.value.isAsciiMode,
-                    uiState.value.hwAltLocked,
-                )
-            }.distinctUntilChanged().collect { (schema, ascii, altLocked) ->
-                statusNotificationManager.update(schema, ascii, altLocked)
-            }
-        }
-
         initRimeEngine()
         
         serviceScope.launch(Dispatchers.IO) {
@@ -1590,45 +1576,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 气泡落在容器顶边之外——关闭容器裁剪，气泡才能画进 inputArea 的空白区。
         // 仅影响越界绘制裁剪，不触碰容器高度/insets 计算路径。
         keyboardContainer.clipChildren = false
-
-        // 【飞字 v9.15】键盘上滑选字：ZKrab ROM 把 Key2 键盘触摸面板配置为
-        // touchPad 输入设备，键盘滑动可能以 MotionEvent 派发到 IME 窗口。
-        // 在视图层挂监听器，检测「向上滑」→ 上屏第一个候选（Toast 反馈）。
-        // 注意：必须在 keyboardContainer 初始化之后挂载（onCreate 阶段会崩）。
-        fun probeDescribe(e: android.view.MotionEvent): String =
-            "action=0x${Integer.toHexString(e.actionMasked)} src=0x${Integer.toHexString(e.source)} " +
-                "classify=${e.classification} tool=${e.getToolType(0)} " +
-                "pos=(${e.x.toInt()},${e.y.toInt()}) " +
-                "vscroll=${e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)} " +
-                "hscroll=${e.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)}"
-
-        window.window?.decorView?.let { decor ->
-            decor.setOnGenericMotionListener { _, e ->
-                FileLogger.w(TAG, "Probe[decor genericMotion] ${probeDescribe(e)}")
-                handleKeyboardSwipe(e)
-                false
-            }
-            decor.setOnHoverListener { _, e ->
-                FileLogger.w(TAG, "Probe[decor hover] ${probeDescribe(e)}")
-                handleKeyboardSwipe(e)
-                false
-            }
-        }
-        keyboardContainer.setOnGenericMotionListener { _, e ->
-            FileLogger.w(TAG, "Probe[container genericMotion] ${probeDescribe(e)}")
-            handleKeyboardSwipe(e)
-            false
-        }
-        keyboardContainer.setOnHoverListener { _, e ->
-            FileLogger.w(TAG, "Probe[container hover] ${probeDescribe(e)}")
-            handleKeyboardSwipe(e)
-            false
-        }
-        keyboardContainer.setOnTouchListener { _, e ->
-            FileLogger.w(TAG, "Probe[container touch] ${probeDescribe(e)}")
-            handleKeyboardSwipe(e)
-            false
-        }
 
         bottomInsetPxState.value = getActiveBottomInsetPx(window.window)
         horizontalInsetPxState.value = getActiveHorizontalInsetsPx(window.window)
@@ -2658,8 +2605,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     
     private val highlightIndex = mutableIntStateOf(0)
 
-    /** 探针版临时：诊断日志分享入口（通知按钮）。 */
-    private lateinit var statusNotificationManager: StatusNotificationManager
 
     /** 硬件 Alt 软锁定（双击 Alt 开启键帽副字符模式；Key2 等机型驱动不下发 META_ALT_LOCKED 的兜底）。 */
     private var hwAltLockOn = false
@@ -2678,7 +2623,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** 硬件候选栏卡片实测矩形（窗口坐标）：onComputeInsets 触摸区唯一真源；null=卡片隐藏。 */
     private var hwCandidateCardBounds: android.graphics.Rect? = null
 
-    /** 飞字（v9.15）：键盘触摸板上滑检测状态。 */
+    /** 飞字（v9.17）：键盘触摸板上滑检测状态（事件来源 InputMethodService.onGenericMotionEvent）。 */
     private var kbSwipeStartY = -1f
     private var kbSwipeTriggered = false
     private var kbLastY = -1f
@@ -2738,24 +2683,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        // 探针版临时：前台服务通知（诊断日志按钮入口）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                val fg = statusNotificationManager.buildForeground()
-                if (fg != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        startForeground(
-                            StatusNotificationManager.FG_NOTIFICATION_ID,
-                            fg,
-                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                        )
-                    } else {
-                        startForeground(StatusNotificationManager.FG_NOTIFICATION_ID, fg)
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
         info?.let { updateEnterKeyText(it) }
         hasHardwareKeyboard = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this) &&
             resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
@@ -2818,53 +2745,57 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     /**
-     * 飞字（v9.15）：键盘触摸板向上滑 → 上屏第一个候选。
+     * 飞字（v9.17）：键盘触摸板上滑 → 上屏第一个候选。
      *
-     * 说明：ZKrab ROM 把 Key2 键盘触摸面板（touch_keypad）配置为 touchPad，
-     * 事件可能以 ACTION_MOVE/HOVER_MOVE 或 AXIS_VSCROLL 到达 IME 窗口；
-     * 三种形态都兼容。若 ROM 只把该手势派发给 BlackBerry 系键盘，
-     * 此处将永远收不到事件（静默无效），需改 root + evdev 方案。
+     * 关键机制（v9.16 实测踩坑后的正解）：键盘触摸面板事件不进入 IME 窗口的 View 层
+     * （View 级 OnGenericMotionListener/OnTouchListener 收不到），而是走
+     * ViewRootImpl.ImeInputStage → InputMethodManager.dispatchInputEvent →
+     * IInputMethodSession.dispatchGenericMotionEvent → 本回调，且发生在事件
+     * 处理给宿主 App **之前**。返回 true 可拦截（App 滚动不再触发）。
+     * 参考实现：K12KB（tim-ecoder）InputMethodServiceCoreGesture，同为普通 IME 权限。
+     *
+     * 消费规则：仅当「来自触摸板源 && 组态中有候选」时拦截全部触摸流（与 K12KB
+     * 输入态手势模式一致）；否则原样放行（false），保持键盘滚动等既有行为不变。
      */
-    private fun handleKeyboardSwipe(e: android.view.MotionEvent) {
-        try {
-            when (e.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    kbSwipeStartY = e.y
-                    kbLastY = e.y
-                    kbSwipeTriggered = false
-                }
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    val scrollUp = e.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL) < -1f
-                    val movedUp = kbSwipeStartY >= 0f && (kbSwipeStartY - e.y) > 80f
-                    if (!kbSwipeTriggered && (movedUp || scrollUp)) {
-                        kbSwipeTriggered = true
-                        triggerSwipeCommit()
-                    }
-                    kbLastY = e.y
-                }
-                android.view.MotionEvent.ACTION_HOVER_MOVE -> {
-                    // 触摸板 pointer 模式：无按下，只有悬停移动；按两次采样间的位移判断上滑
-                    if (kbLastY >= 0f && (kbLastY - e.y) > 60f) {
-                        triggerSwipeCommit()
-                    }
-                    kbLastY = e.y
-                }
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL -> {
-                    kbSwipeStartY = -1f
-                    kbSwipeTriggered = false
-                    kbLastY = -1f
-                }
-            }
-        } catch (ex: Exception) {
-            FileLogger.w(TAG, "handleKeyboardSwipe failed: ${ex.message}")
+    override fun onGenericMotionEvent(event: android.view.MotionEvent?): Boolean {
+        val e = event ?: return super.onGenericMotionEvent(event)
+        val fromKbTouchpad = e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) ||
+            e.isFromSource(android.view.InputDevice.SOURCE_TOUCH_NAVIGATION)
+        val composing = candidateState.value.isComposing &&
+            candidateState.value.candidates.isNotEmpty()
+        if (!fromKbTouchpad || !composing) {
+            kbSwipeTriggered = false
+            return super.onGenericMotionEvent(event)
         }
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN,
+            android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                kbSwipeStartY = e.y
+                kbLastY = e.y
+                kbSwipeTriggered = false
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (!kbSwipeTriggered && kbSwipeStartY >= 0f && (kbSwipeStartY - e.y) > 90f) {
+                    kbSwipeTriggered = true
+                    triggerSwipeCommit()
+                }
+                kbLastY = e.y
+            }
+            android.view.MotionEvent.ACTION_UP,
+            android.view.MotionEvent.ACTION_POINTER_UP,
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                kbSwipeTriggered = false
+                kbSwipeStartY = -1f
+                kbLastY = -1f
+            }
+        }
+        return true
     }
 
-    /** 上滑上屏：选第一个候选。带 Toast 反馈，便于用户确认手势是否生效。 */
+    /** 上滑上屏：选第一个候选。带 Toast 反馈，便于确认手势生效。 */
     private fun triggerSwipeCommit() {
         val now = System.currentTimeMillis()
-        if (now - kbLastSwipeAt < 400L) return // 同一手势防抖
+        if (now - kbLastSwipeAt < 400L) return // 防抖
         kbLastSwipeAt = now
         val candidates = candidateState.value.candidates
         if (candidates.isEmpty()) {
