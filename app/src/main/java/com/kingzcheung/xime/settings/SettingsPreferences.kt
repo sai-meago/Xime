@@ -142,6 +142,63 @@ object SettingsPreferences {
         getPrefs(context).edit().putInt(KEY_HW_SWIPE_SELECT_SENSITIVITY, value.coerceIn(1, 10)).apply()
     }
 
+    // ===== v9.22：键盘手势分组（拂除删字 / 右滑撤销 / 光标模式 / 符号直滑 / 手势光效） =====
+    private const val KEY_HW_WIPE_DELETE_ENABLED = "hw_wipe_delete_enabled"
+    private const val KEY_HW_UNDO_SWIPE_ENABLED = "hw_undo_swipe_enabled"
+    private const val KEY_HW_CURSOR_MODE_ENABLED = "hw_cursor_mode_enabled"
+    private const val KEY_HW_SYMBOL_SWIPE_ENABLED = "hw_symbol_swipe_enabled"
+    private const val KEY_HW_GESTURE_TRAIL_ENABLED = "hw_gesture_trail_enabled"
+    /** 回车选词：组合态回车=上屏首选候选（与空格一致），关=保持上屏原始编码。 */
+    private const val KEY_HW_ENTER_SELECT_WORD = "hw_enter_select_word"
+
+    /** 非打字态左滑拂除删字，默认开。 */
+    fun isHwWipeDeleteEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_WIPE_DELETE_ENABLED, true)
+
+    fun setHwWipeDeleteEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_WIPE_DELETE_ENABLED, enabled).apply()
+    }
+
+    /** 右滑撤销（退回拂除删掉的字），默认开。 */
+    fun isHwUndoSwipeEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_UNDO_SWIPE_ENABLED, true)
+
+    fun setHwUndoSwipeEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_UNDO_SWIPE_ENABLED, enabled).apply()
+    }
+
+    /** 双击进入光标模式（左右滑移光标），默认开。 */
+    fun isHwCursorModeEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_CURSOR_MODE_ENABLED, true)
+
+    fun setHwCursorModeEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_CURSOR_MODE_ENABLED, enabled).apply()
+    }
+
+    /** 符号直滑（非打字态垂直上滑按列输出数字符号），默认开。 */
+    fun isHwSymbolSwipeEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_SYMBOL_SWIPE_ENABLED, true)
+
+    fun setHwSymbolSwipeEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_SYMBOL_SWIPE_ENABLED, enabled).apply()
+    }
+
+    /** 手势光效（底部透明光带动画），默认开。 */
+    fun isHwGestureTrailEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_GESTURE_TRAIL_ENABLED, true)
+
+    fun setHwGestureTrailEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_GESTURE_TRAIL_ENABLED, enabled).apply()
+    }
+
+    /** 回车选词（组合态回车选首选），默认关（保持回车=上屏编码）。 */
+    fun isHwEnterSelectWord(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_ENTER_SELECT_WORD, false)
+
+    fun setHwEnterSelectWord(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_ENTER_SELECT_WORD, enabled).apply()
+    }
+
     private fun calibKeyFor(packageName: String): String =
         KEY_HW_CURSOR_CALIB_X + "_" + (if (packageName.isBlank()) "default" else packageName)
 

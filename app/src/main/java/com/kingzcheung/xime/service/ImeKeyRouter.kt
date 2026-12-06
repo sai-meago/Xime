@@ -375,7 +375,13 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     service.calculatorEngine.clear()
                     updateCalculatorCandidates()
                     if (candState.isComposing) {
-                        commitComposingInput(candState, state.currentSchemaId)
+                        // v9.22 回车选词（设置开启且有候选）：回车=上屏首选候选（与空格一致）；
+                        // 关闭时保持原行为：回车把当前编码按原样上屏。
+                        if (SettingsPreferences.isHwEnterSelectWord(service) && candState.candidates.isNotEmpty()) {
+                            selectCandidateAsync(0)
+                        } else {
+                            commitComposingInput(candState, state.currentSchemaId)
+                        }
                         needsUIUpdate = true
                     } else {
                         service.rimeEngine.clearComposition()

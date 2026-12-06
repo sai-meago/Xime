@@ -51,8 +51,8 @@ android {
         applicationId = "com.kingzcheung.xime"
         minSdk = 28
         targetSdk = 35
-        versionCode = 20261214
-        versionName = "3.5.0-alpha.36-key2-v9.21-gesture6-arm64"
+        versionCode = 20261215
+        versionName = "3.5.0-alpha.37-key2-v9.22-gesture7-arm64"
 
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

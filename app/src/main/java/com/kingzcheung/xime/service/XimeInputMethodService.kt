@@ -2066,6 +2066,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                         hostAreaView = area
                     }
                     if (area.height > 0) hostAreaHeightPxState.value = area.height
+                    // v9.22：手势光效层挂到 inputArea 顶层（须在容器加进来之后保证在最上层）
+                    ensureGestureTrail()
                 }
             // 容器在 inputArea 内底部对齐（gravity BOTTOM）：
             // 容器物理高度 = Compose 内容总高，小于全屏窗口时若默认 top-left
@@ -2660,6 +2662,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** 飞字开关/灵敏度（输入法弹出时从设置读取）。 */
     private var hwSwipeSelectEnabled = true
     private var hwSwipeSensitivity = 5
+    /** v9.22：键盘手势分项开关（输入法弹出时从设置读取）。 */
+    private var hwWipeEnabled = true
+    private var hwUndoSwipeEnabled = true
+    private var hwCursorModeEnabled = true
+    private var hwSymbolSwipeEnabled = true
+    private var hwGestureTrailEnabled = true
+    /** v9.22：手势透明光效层（挂在 inputArea 顶层，底部对齐）。 */
+    private var gestureTrail: GestureTrailView? = null
 
 
 
@@ -2717,6 +2727,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         super.onStartInputView(info, restarting)
         hwSwipeSelectEnabled = SettingsPreferences.isHwSwipeSelectEnabled(this)
         hwSwipeSensitivity = SettingsPreferences.getHwSwipeSelectSensitivity(this)
+        hwWipeEnabled = SettingsPreferences.isHwWipeDeleteEnabled(this)
+        hwUndoSwipeEnabled = SettingsPreferences.isHwUndoSwipeEnabled(this)
+        hwCursorModeEnabled = SettingsPreferences.isHwCursorModeEnabled(this)
+        hwSymbolSwipeEnabled = SettingsPreferences.isHwSymbolSwipeEnabled(this)
+        hwGestureTrailEnabled = SettingsPreferences.isHwGestureTrailEnabled(this)
+        ensureGestureTrail()
         info?.let { updateEnterKeyText(it) }
         hasHardwareKeyboard = SettingsPreferences.isHardwareKeyboardDetectionEnabled(this) &&
             resources.configuration.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
@@ -2779,33 +2795,37 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     /**
-     * 飞字（v9.17）：键盘触摸板上滑 → 上屏第一个候选。
+     * 键盘触摸板事件入口（v9.17 飞字 / v9.20 拂除 / v9.21 光标与符号直滑 / v9.22 光效）。
      *
-     * 关键机制（v9.16 实测踩坑后的正解）：键盘触摸面板事件不进入 IME 窗口的 View 层
-     * （View 级 OnGenericMotionListener/OnTouchListener 收不到），而是走
+     * 关键机制：键盘触摸面板事件不进入 IME 窗口的 View 层，而是走
      * ViewRootImpl.ImeInputStage → InputMethodManager.dispatchInputEvent →
      * IInputMethodSession.dispatchGenericMotionEvent → 本回调，且发生在事件
-     * 处理给宿主 App **之前**。返回 true 可拦截（App 滚动不再触发）。
+     * 处理给宿主 App **之前**。返回 true 即拦截。
      * 参考实现：K12KB（tim-ecoder）InputMethodServiceCoreGesture，同为普通 IME 权限。
      *
-     * 消费规则：仅当「来自触摸板源 && 组态中有候选」时拦截全部触摸流（与 K12KB
-     * 输入态手势模式一致）；否则原样放行（false），保持键盘滚动等既有行为不变。
+     * v9.22 消费规则（重要）：键盘触摸板事件一律由输入法消费（return true），**绝不透传宿主**。
+     * 透传时触摸板 raw 坐标会被宿主 App 当成屏幕像素触摸：微信聊天输入框被“点”到就失焦、
+     * 光标消失、字打不进去（手动点输入框才恢复）。手势分项开关只控制功能启停，
+     * 不改变“事件是否被吸收”。
      */
     override fun onGenericMotionEvent(event: android.view.MotionEvent?): Boolean {
         val e = event ?: return super.onGenericMotionEvent(event)
-        if (!hwSwipeSelectEnabled) return super.onGenericMotionEvent(event)
         val fromKbTouchpad = e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) ||
             e.isFromSource(android.view.InputDevice.SOURCE_TOUCH_NAVIGATION)
+        // 非键盘触摸板事件（鼠标等）：走系统默认分发
         if (!fromKbTouchpad) return super.onGenericMotionEvent(event)
+        // 手势总开关关闭：功能全部停用，但事件仍由输入法吸收（防透传，见上方注释）
+        if (!hwSwipeSelectEnabled) return true
         val composing = candidateState.value.isComposing &&
             candidateState.value.candidates.isNotEmpty()
         // 光标模式下开始打字（出现编码/候选）→ 自动退出光标模式，避免手势互相打架
         if (composing && hwCursorMode) {
             hwCursorMode = false
+            gestureTrail?.fadeOut()
             FileLogger.w(TAG, "gesture: cursor mode auto-OFF on typing")
         }
         // 打字中（有候选）：拦截手势流，抬手才判定（上滑选字 / 左滑清编码）
-        // 非打字：按下先记起点（放行），识别出左滑/右滑后接管（拂除删字/光标模式）
+        // 非打字：按下先记起点，识别出左滑/右滑后接管（拂除删字/右滑撤销）
         if (!composing && kbSwipeMode == KB_SWIPE_NONE) {
             when (e.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN,
@@ -2815,11 +2835,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     kbSwipeStartY = e.y
                     kbLastY = e.y
                     kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
-                    // 双击检测（非打字态）：两次按下间隔 <320ms 且位置接近 → 光标模式
+                    // 双击检测（非打字态、设置开启）：两次按下间隔 <320ms 且位置接近 → 光标模式
                     val now = android.os.SystemClock.uptimeMillis()
                     val near = kotlin.math.abs(e.x - kbLastTapX) < 210f &&
                         kotlin.math.abs(e.y - kbLastTapY) < 90f
-                    if (now - kbLastTapAt < 320L && near) {
+                    if (hwCursorModeEnabled && now - kbLastTapAt < 320L && near) {
                         // 三击防重入：双击未消费前第三击不重复触发
                         if (now - kbCursorModeToggledAt > 500L) {
                             hwCursorMode = !hwCursorMode
@@ -2831,44 +2851,50 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                 Toast.LENGTH_SHORT,
                             ).show()
                             FileLogger.w(TAG, "gesture: cursor mode ${if (hwCursorMode) "ON" else "OFF"}")
+                            if (hwCursorMode && hwGestureTrailEnabled) gestureTrail?.showCursor(kbXRatio(e))
+                            else gestureTrail?.fadeOut()
                         }
                         kbSwipeStartX = -1f
-                        return super.onGenericMotionEvent(event)
+                        return true
                     }
                     kbLastTapAt = now
                     kbLastTapX = e.x
                     kbLastTapY = e.y
-                    return super.onGenericMotionEvent(event)
+                    return true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
                     // 光标模式：左右滑移动光标（每滑 8% 键宽移 1 字符位）
                     if (hwCursorMode) {
                         cursorMoveProgress(e)
+                        if (hwGestureTrailEnabled) gestureTrail?.showCursor(kbXRatio(e))
                         return true
                     }
                     // 左滑过识别门槛 → 拂除模式（实时删）
                     val dx = e.x - kbSwipeStartX
-                    if (kbSwipeStartX >= 0f && dx < -swipeIdentifyFor(e)) {
+                    if (kbSwipeStartX >= 0f && dx < -swipeIdentifyFor(e) && hwWipeEnabled) {
                         kbSwipeMode = KB_SWIPE_WIPE
                         kbWipeDeleted = 0
                         FileLogger.w(TAG, "gesture: enter WIPE start=${kbSwipeStartX.toInt()} x=${e.x.toInt()}")
-                    } else if (kbSwipeStartX >= 0f && dx > swipeIdentifyFor(e)) {
+                    } else if (kbSwipeStartX >= 0f && dx > swipeIdentifyFor(e) && hwUndoSwipeEnabled) {
                         // 右滑识别门槛 → 右滑撤销模式
                         kbSwipeMode = KB_SWIPE_UNDO
                         kbWipeDeleted = 0
                         FileLogger.w(TAG, "gesture: enter UNDO start=${kbSwipeStartX.toInt()} x=${e.x.toInt()}")
                     } else {
-                        return super.onGenericMotionEvent(event)
+                        // v9.22：未识别手势也不透传宿主
+                        return true
                     }
                 }
                 android.view.MotionEvent.ACTION_UP,
                 android.view.MotionEvent.ACTION_POINTER_UP -> {
-                    // v9.21 符号直滑：非打字态垂直上滑（无横向位移）→ 输出起点键位对应的 Alt 符号。
+                    // 符号直滑：非打字态垂直上滑（无横向位移）→ 输出起点键位对应的 Alt 符号。
                     // 触发即输出一次，重复上滑可连续输出。
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
                     val upThreshold = swipeThresholdFor(e) * 0.6f
-                    if (!kbSwipeInvalid && dy > upThreshold && kotlin.math.abs(dx) < dy * 0.5f) {
+                    if (hwSymbolSwipeEnabled && !kbSwipeInvalid && dy > upThreshold &&
+                        kotlin.math.abs(dx) < dy * 0.5f
+                    ) {
                         commitSymbolByColumn(e)
                     }
                     kbSwipeMode = KB_SWIPE_NONE
@@ -2876,7 +2902,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     kbWipeDeleted = 0
                     kbUndoRestored = 0
                     kbCursorMoved = 0
-                    return super.onGenericMotionEvent(event)
+                    gestureTrail?.fadeOut()
+                    return true
                 }
                 android.view.MotionEvent.ACTION_CANCEL -> {
                     kbSwipeMode = KB_SWIPE_NONE
@@ -2884,9 +2911,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     kbWipeDeleted = 0
                     kbUndoRestored = 0
                     kbCursorMoved = 0
-                    return super.onGenericMotionEvent(event)
+                    gestureTrail?.fadeOut()
+                    return true
                 }
-                else -> return super.onGenericMotionEvent(event)
+                else -> return true
             }
         }
         // v9.19：抬手才判定 + 按键否决；v9.20：左滑改为黑莓式拂除（滑动实时删）
@@ -2910,6 +2938,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 if (kbSwipeMode == KB_SWIPE_UNDO && !kbSwipeInvalid) {
                     undoRestoreProgress(e)
                 }
+                // v9.22 手势光效（上滑光柱 / 拂除红带 / 撤销绿带）
+                if (!kbSwipeInvalid) feedGestureTrail(e, kbSwipeMode)
                 kbLastY = e.y
             }
             android.view.MotionEvent.ACTION_UP,
@@ -2949,6 +2979,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 kbWipeDeleted = 0
                 kbUndoRestored = 0
                 kbCursorMoved = 0
+                gestureTrail?.fadeOut()
             }
             android.view.MotionEvent.ACTION_CANCEL -> {
                 kbSwipeTriggered = false
@@ -2960,6 +2991,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 kbWipeDeleted = 0
                 kbUndoRestored = 0
                 kbCursorMoved = 0
+                gestureTrail?.fadeOut()
             }
         }
         return true
@@ -3439,10 +3471,65 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        // v9.22：收起键盘时清空手势光效残留
+        gestureTrail?.resetNow()
         // 手写模型轻量，按"用键盘时加载、键盘收起即卸载"管理：输入会话结束
         // （收起键盘/焦点离开）即释放，:inference 侧同步卸载模型；未初始化时
         // release() 幂等空操作。下次落笔由 predict 自愈或布局重建重载。
         com.kingzcheung.xime.handwriting.HandwritingEngine.release()
+    }
+
+    /**
+     * v9.22：确保手势光效层挂在 inputArea 顶层（底部对齐、MATCH_PARENT、不消费触摸）。
+     * inputArea 已在 setInputView 中置 clipChildren=false，光效可越出候选栏顶边。
+     */
+    private fun ensureGestureTrail() {
+        try {
+            val area = window.window?.decorView
+                ?.findViewById<android.widget.FrameLayout>(android.R.id.inputArea) ?: return
+            val existing = gestureTrail
+            if (existing != null && existing.parent === area) return
+            existing?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+            val trail = GestureTrailView(this)
+            area.addView(
+                trail,
+                android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.Gravity.BOTTOM,
+                ),
+            )
+            gestureTrail = trail
+        } catch (_: Exception) {
+        }
+    }
+
+    /** v9.22：触摸板 X 值归一化（0..1）。 */
+    private fun kbXRatioOf(x: Float, e: android.view.MotionEvent): Float {
+        val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
+        val xMin = xRange?.min ?: 0f
+        val xSpan = xRange?.let { it.max - it.min }?.takeIf { it > 1f }
+            ?: resources.displayMetrics.widthPixels.toFloat()
+        return ((x - xMin) / xSpan).coerceIn(0f, 1f)
+    }
+
+    private fun kbXRatio(e: android.view.MotionEvent): Float = kbXRatioOf(e.x, e)
+
+    /** v9.22：手势光效喂数据（打字态上滑光柱 / 拂除红带 / 撤销绿带 / 光标模式指示）。 */
+    private fun feedGestureTrail(e: android.view.MotionEvent, mode: Int) {
+        if (!hwGestureTrailEnabled) return
+        val trail = gestureTrail ?: return
+        when (mode) {
+            KB_SWIPE_COMPOSING -> {
+                val dy = kbSwipeStartY - e.y
+                if (dy <= 0f) return
+                val thr = swipeThresholdFor(e).coerceAtLeast(1f)
+                trail.showSelect(kbXRatio(e), (dy / thr).coerceIn(0f, 1f))
+            }
+            KB_SWIPE_WIPE -> trail.showWipe(kbXRatioOf(kbSwipeStartX, e), kbXRatio(e))
+            KB_SWIPE_UNDO -> trail.showUndo(kbXRatioOf(kbSwipeStartX, e), kbXRatio(e))
+            else -> Unit
+        }
     }
 
     override fun onWindowHidden() {

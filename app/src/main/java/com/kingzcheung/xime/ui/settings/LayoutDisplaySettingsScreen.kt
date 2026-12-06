@@ -16,16 +16,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.twotone.Comment
 import androidx.compose.material.icons.automirrored.twotone.Input
+import androidx.compose.material.icons.automirrored.twotone.KeyboardReturn
 import androidx.compose.material.icons.automirrored.twotone.ViewList
 import androidx.compose.material.icons.twotone.AlignVerticalBottom
 import androidx.compose.material.icons.twotone.ArrowUpward
+import androidx.compose.material.icons.twotone.AutoAwesome
 import androidx.compose.material.icons.twotone.Dialpad
 import androidx.compose.material.icons.twotone.FormatSize
 import androidx.compose.material.icons.twotone.Keyboard
+import androidx.compose.material.icons.twotone.Numbers
 import androidx.compose.material.icons.twotone.ScreenRotation
 import androidx.compose.material.icons.twotone.Speed
 import androidx.compose.material.icons.twotone.Storefront
+import androidx.compose.material.icons.twotone.SwipeLeft
+import androidx.compose.material.icons.twotone.SwipeRight
 import androidx.compose.material.icons.twotone.TextFields
+import androidx.compose.material.icons.twotone.TouchApp
 import androidx.compose.material.icons.twotone.ViewAgenda
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -81,6 +87,25 @@ fun LayoutDisplaySettingsContent(
     }
     var hwSwipeSensitivity by remember {
         mutableIntStateOf(SettingsPreferences.getHwSwipeSelectSensitivity(context))
+    }
+    // v9.22：键盘手势分组（拂除 / 右滑撤销 / 光标模式 / 符号直滑 / 光效 / 回车选词）
+    var hwWipeEnabled by remember {
+        mutableStateOf(SettingsPreferences.isHwWipeDeleteEnabled(context))
+    }
+    var hwUndoSwipeEnabled by remember {
+        mutableStateOf(SettingsPreferences.isHwUndoSwipeEnabled(context))
+    }
+    var hwCursorModeEnabled by remember {
+        mutableStateOf(SettingsPreferences.isHwCursorModeEnabled(context))
+    }
+    var hwSymbolSwipeEnabled by remember {
+        mutableStateOf(SettingsPreferences.isHwSymbolSwipeEnabled(context))
+    }
+    var hwGestureTrailEnabled by remember {
+        mutableStateOf(SettingsPreferences.isHwGestureTrailEnabled(context))
+    }
+    var hwEnterSelectWord by remember {
+        mutableStateOf(SettingsPreferences.isHwEnterSelectWord(context))
     }
     var landscapeSplitKeyboard by remember {
         mutableStateOf(SettingsPreferences.isLandscapeSplitKeyboardEnabled(context))
@@ -238,6 +263,77 @@ fun LayoutDisplaySettingsContent(
                         subtitle = tr(R.string.s_qushangdiangengduobuju),
                         onClick = onNavigateToMarket,
                         showArrow = true,
+                    )
+                })
+            }
+
+            // v9.22：键盘手势分组（物理键盘触摸板手势，全部免 root）
+            item {
+                SettingsSection(title = "键盘手势", content = {
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.SwipeLeft,
+                        title = "左滑删字（拂除）",
+                        subtitle = "非打字时在键盘上向左滑，划多远删多少字，松手即停（黑莓式拂除）",
+                        checked = hwWipeEnabled,
+                        onCheckedChange = { enabled ->
+                            hwWipeEnabled = enabled
+                            SettingsPreferences.setHwWipeDeleteEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.SwipeRight,
+                        title = "右滑撤销",
+                        subtitle = "右滑把刚拂除删掉的字逐字退回，与左滑对称（最多记忆 200 字）",
+                        checked = hwUndoSwipeEnabled,
+                        onCheckedChange = { enabled ->
+                            hwUndoSwipeEnabled = enabled
+                            SettingsPreferences.setHwUndoSwipeEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.TouchApp,
+                        title = "双击进入光标模式",
+                        subtitle = "双击键盘后左右滑动移动光标，再双击退出；开始打字自动退出",
+                        checked = hwCursorModeEnabled,
+                        onCheckedChange = { enabled ->
+                            hwCursorModeEnabled = enabled
+                            SettingsPreferences.setHwCursorModeEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.Numbers,
+                        title = "符号直滑",
+                        subtitle = "非打字时在键盘上垂直上滑，按滑动起点所在列输出数字 1-0",
+                        checked = hwSymbolSwipeEnabled,
+                        onCheckedChange = { enabled ->
+                            hwSymbolSwipeEnabled = enabled
+                            SettingsPreferences.setHwSymbolSwipeEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.AutoAwesome,
+                        title = "手势光效",
+                        subtitle = "滑动时在屏幕底部浮一层半透明光带：上滑光柱 / 拂除红带 / 撤销绿带",
+                        checked = hwGestureTrailEnabled,
+                        onCheckedChange = { enabled ->
+                            hwGestureTrailEnabled = enabled
+                            SettingsPreferences.setHwGestureTrailEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.AutoMirrored.TwoTone.KeyboardReturn,
+                        title = "回车选词",
+                        subtitle = "开启后回车直接上屏首选候选（同空格）；关闭时回车按当前编码上屏",
+                        checked = hwEnterSelectWord,
+                        onCheckedChange = { enabled ->
+                            hwEnterSelectWord = enabled
+                            SettingsPreferences.setHwEnterSelectWord(context, enabled)
+                        }
                     )
                 })
             }
