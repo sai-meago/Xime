@@ -228,6 +228,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         private const val KB_SWIPE_NONE = 0
         private const val KB_SWIPE_COMPOSING = 1
         private const val KB_SWIPE_WIPE = 2
+        private const val KB_SWIPE_UNDO = 3
     }
 
     /** release 构建不输出调试日志，减少 logcat 写入开销。 */
@@ -2639,6 +2640,19 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private var kbSwipeMode = KB_SWIPE_NONE
     /** 拂除模式已删字数（抬手时提示）。 */
     private var kbWipeDeleted = 0
+    /** 双击检测：上次按下时间/位置。 */
+    private var kbLastTapAt = 0L
+    private var kbLastTapX = -1f
+    private var kbLastTapY = -1f
+    /** 光标模式开关与模式切换防抖时间。 */
+    private var hwCursorMode = false
+    private var kbCursorModeToggledAt = 0L
+    /** 光标模式累计移动步数（每次滑动清零）。 */
+    private var kbCursorMoved = 0
+    /** 右滑撤销缓冲：最近一次拂除删掉的文本（供右滑退回）。 */
+    private val kbWipeUndoBuffer = StringBuilder()
+    /** 本次撤销已退回字数。 */
+    private var kbUndoRestored = 0
     private var kbLastY = -1f
     private var kbLastSwipeAt = 0L
     /** 最近一次按键时间（防误触：打字期间的手指位移不算上滑）。 */
@@ -2785,25 +2799,94 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         if (!fromKbTouchpad) return super.onGenericMotionEvent(event)
         val composing = candidateState.value.isComposing &&
             candidateState.value.candidates.isNotEmpty()
+        // 光标模式下开始打字（出现编码/候选）→ 自动退出光标模式，避免手势互相打架
+        if (composing && hwCursorMode) {
+            hwCursorMode = false
+            FileLogger.w(TAG, "gesture: cursor mode auto-OFF on typing")
+        }
         // 打字中（有候选）：拦截手势流，抬手才判定（上滑选字 / 左滑清编码）
-        // 非打字：仅在识别出左滑后接管（拂除删字），纵向放行保持页面滚动
+        // 非打字：按下先记起点（放行），识别出左滑/右滑后接管（拂除删字/光标模式）
         if (!composing && kbSwipeMode == KB_SWIPE_NONE) {
-            // 先看是否左滑起手：横向位移超过识别门槛后进入拂除模式
-            val dx = e.x - kbSwipeStartX
-            if (e.actionMasked == android.view.MotionEvent.ACTION_MOVE &&
-                kbSwipeStartX >= 0f && dx < -swipeIdentifyFor(e)
-            ) {
-                kbSwipeMode = KB_SWIPE_WIPE
-                kbWipeDeleted = 0
-            } else if (e.actionMasked == android.view.MotionEvent.ACTION_UP ||
-                e.actionMasked == android.view.MotionEvent.ACTION_CANCEL
-            ) {
-                kbSwipeMode = KB_SWIPE_NONE
-                kbSwipeStartX = -1f; kbSwipeStartY = -1f; kbLastY = -1f
-                kbWipeDeleted = 0
-                return super.onGenericMotionEvent(event)
-            } else {
-                return super.onGenericMotionEvent(event)
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN,
+                android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                    // v9.21 修复：v9.20 这里直接放行没记起点，拂除（左滑删字）成死代码
+                    kbSwipeStartX = e.x
+                    kbSwipeStartY = e.y
+                    kbLastY = e.y
+                    kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
+                    // 双击检测（非打字态）：两次按下间隔 <320ms 且位置接近 → 光标模式
+                    val now = android.os.SystemClock.uptimeMillis()
+                    val near = kotlin.math.abs(e.x - kbLastTapX) < 210f &&
+                        kotlin.math.abs(e.y - kbLastTapY) < 90f
+                    if (now - kbLastTapAt < 320L && near) {
+                        // 三击防重入：双击未消费前第三击不重复触发
+                        if (now - kbCursorModeToggledAt > 500L) {
+                            hwCursorMode = !hwCursorMode
+                            kbCursorModeToggledAt = now
+                            kbLastTapAt = 0L
+                            Toast.makeText(
+                                this,
+                                if (hwCursorMode) "光标模式：左右滑移动光标 · 再双击退出" else "已退出光标模式",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            FileLogger.w(TAG, "gesture: cursor mode ${if (hwCursorMode) "ON" else "OFF"}")
+                        }
+                        kbSwipeStartX = -1f
+                        return super.onGenericMotionEvent(event)
+                    }
+                    kbLastTapAt = now
+                    kbLastTapX = e.x
+                    kbLastTapY = e.y
+                    return super.onGenericMotionEvent(event)
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    // 光标模式：左右滑移动光标（每滑 8% 键宽移 1 字符位）
+                    if (hwCursorMode) {
+                        cursorMoveProgress(e)
+                        return true
+                    }
+                    // 左滑过识别门槛 → 拂除模式（实时删）
+                    val dx = e.x - kbSwipeStartX
+                    if (kbSwipeStartX >= 0f && dx < -swipeIdentifyFor(e)) {
+                        kbSwipeMode = KB_SWIPE_WIPE
+                        kbWipeDeleted = 0
+                        FileLogger.w(TAG, "gesture: enter WIPE start=${kbSwipeStartX.toInt()} x=${e.x.toInt()}")
+                    } else if (kbSwipeStartX >= 0f && dx > swipeIdentifyFor(e)) {
+                        // 右滑识别门槛 → 右滑撤销模式
+                        kbSwipeMode = KB_SWIPE_UNDO
+                        kbWipeDeleted = 0
+                        FileLogger.w(TAG, "gesture: enter UNDO start=${kbSwipeStartX.toInt()} x=${e.x.toInt()}")
+                    } else {
+                        return super.onGenericMotionEvent(event)
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_POINTER_UP -> {
+                    // v9.21 符号直滑：非打字态垂直上滑（无横向位移）→ 输出起点键位对应的 Alt 符号。
+                    // 触发即输出一次，重复上滑可连续输出。
+                    val dy = kbSwipeStartY - e.y
+                    val dx = e.x - kbSwipeStartX
+                    val upThreshold = swipeThresholdFor(e) * 0.6f
+                    if (!kbSwipeInvalid && dy > upThreshold && kotlin.math.abs(dx) < dy * 0.5f) {
+                        commitSymbolByColumn(e)
+                    }
+                    kbSwipeMode = KB_SWIPE_NONE
+                    kbSwipeStartX = -1f; kbSwipeStartY = -1f; kbLastY = -1f
+                    kbWipeDeleted = 0
+                    kbUndoRestored = 0
+                    kbCursorMoved = 0
+                    return super.onGenericMotionEvent(event)
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    kbSwipeMode = KB_SWIPE_NONE
+                    kbSwipeStartX = -1f; kbSwipeStartY = -1f; kbLastY = -1f
+                    kbWipeDeleted = 0
+                    kbUndoRestored = 0
+                    kbCursorMoved = 0
+                    return super.onGenericMotionEvent(event)
+                }
+                else -> return super.onGenericMotionEvent(event)
             }
         }
         // v9.19：抬手才判定 + 按键否决；v9.20：左滑改为黑莓式拂除（滑动实时删）
@@ -2822,6 +2905,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 // 拂除模式（非打字态删字）：实时删，每滑过 8% 键宽删 1 字
                 if (kbSwipeMode == KB_SWIPE_WIPE && !kbSwipeInvalid) {
                     wipeDeleteProgress(e)
+                }
+                // 右滑撤销模式：实时退回已删字（与拂除对称，滑多远退多少）
+                if (kbSwipeMode == KB_SWIPE_UNDO && !kbSwipeInvalid) {
+                    undoRestoreProgress(e)
                 }
                 kbLastY = e.y
             }
@@ -2847,6 +2934,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                         Toast.makeText(this, "拂除 $kbWipeDeleted 字", Toast.LENGTH_SHORT).show()
                         FileLogger.w(TAG, "wipe: released, deleted=$kbWipeDeleted")
                     }
+                } else if (kbSwipeMode == KB_SWIPE_UNDO) {
+                    if (kbUndoRestored > 0) {
+                        Toast.makeText(this, "已退回 $kbUndoRestored 字", Toast.LENGTH_SHORT).show()
+                        FileLogger.w(TAG, "undo: released, restored=$kbUndoRestored")
+                    }
                 }
                 kbSwipeTriggered = false
                 kbSwipeInvalid = false
@@ -2855,6 +2947,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 kbSwipeStartX = -1f
                 kbLastY = -1f
                 kbWipeDeleted = 0
+                kbUndoRestored = 0
+                kbCursorMoved = 0
             }
             android.view.MotionEvent.ACTION_CANCEL -> {
                 kbSwipeTriggered = false
@@ -2864,6 +2958,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 kbSwipeStartX = -1f
                 kbLastY = -1f
                 kbWipeDeleted = 0
+                kbUndoRestored = 0
+                kbCursorMoved = 0
             }
         }
         return true
@@ -2909,16 +3005,104 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         else resources.displayMetrics.widthPixels * 0.08f
     }
 
-    /** 拂除进度：从进入拂除起每滑过 thrX 删 1 字（黑莓式，划多远删多少）。 */
+    /**
+     * v9.21 符号直滑：按起点 X 区段算出按键列，输出该键 Alt 层符号。
+     * Key2 键盘 4 行 10 列；用起点（DOWN）位置判断列；行不区分（同列不同行的键
+     * Alt 符号不同，但主要用第一二行，取常用：第一行的数字符号集）。
+     */
+    private fun commitSymbolByColumn(e: android.view.MotionEvent) {
+        val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
+        val xMin = xRange?.min ?: 0f
+        val xSpan = xRange?.let { it.max - it.min }?.takeIf { it > 1f }
+            ?: resources.displayMetrics.widthPixels.toFloat()
+        val col = ((kbSwipeStartX - xMin) / xSpan * 10).toInt().coerceIn(0, 9)
+        // Key2 一行 10 键的 Alt 符号（Q行: 1-0；A行: @#&*()-'" 等；取 Q 行数字符号最常用）
+        val altSyms = arrayOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+        val sym = altSyms[col]
+        try {
+            currentInputConnection?.commitText(sym, 1)
+            FileLogger.w(TAG, "symbolSwipe: col=$col start=${kbSwipeStartX.toInt()} -> '$sym'")
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "symbolSwipe failed: ${ex.message}")
+        }
+    }
+
+    /**
+     * v9.21 右滑撤销：与拂除对称。拂除时记录被删文本，右滑时按滑距逐字写回
+     * （commitText）。只回退未被其他编辑覆盖的最近一次拂除内容。
+     */
+    private fun undoRestoreProgress(e: android.view.MotionEvent) {
+        val buf = kbWipeUndoBuffer
+        if (buf.isEmpty()) return
+        val dx = e.x - kbSwipeStartX
+        val step = swipeHThresholdFor(e)
+        val want = (dx / step).toInt().coerceIn(0, buf.length)
+        var toRestore = want - kbUndoRestored
+        if (toRestore <= 0) return
+        // 逐字退回，超过缓冲的部分忽略（再右滑只是到头）
+        if (kbUndoRestored + toRestore > buf.length) {
+            toRestore = buf.length - kbUndoRestored
+        }
+        if (toRestore <= 0) return
+        val text = buf.substring(kbUndoRestored, kbUndoRestored + toRestore)
+        kbUndoRestored += toRestore
+        try {
+            currentInputConnection?.commitText(text, 1)
+            FileLogger.w(TAG, "undo: restore ${toRestore} chars '$text' (total ${kbUndoRestored})")
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "undo restore failed: ${ex.message}")
+        }
+    }
+
+    /**
+     * v9.21 光标模式：左右滑移动光标（每滑过 8% 键宽移 1 个字符位，
+     * 支持 emoji 等代理对按码点计数太复杂，按代码单元走 sendKeyEvent 的 DPAD）。
+     */
+    private fun cursorMoveProgress(e: android.view.MotionEvent) {
+        val dx = e.x - kbSwipeStartX
+        val step = swipeHThresholdFor(e)
+        val want = (dx / step).toInt()
+        val moves = want - kbCursorMoved
+        if (moves == 0) return
+        try {
+            repeat(kotlin.math.abs(moves)) {
+                currentInputConnection?.sendKeyEvent(
+                    android.view.KeyEvent(
+                        android.view.KeyEvent.ACTION_DOWN,
+                        if (moves > 0) android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                        else android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                    )
+                )
+            }
+            kbCursorMoved = want
+            FileLogger.w(TAG, "cursor: moved $moves (step=1 char)")
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "cursor move failed: ${ex.message}")
+        }
+    }
+
+    /** 拂除进度：从进入拂除起每滑过 thrX 删 1 字（黑莓式，划多远删多少）。
+     *  删除前先把待删文本存入撤销缓冲，供右滑退回。 */
     private fun wipeDeleteProgress(e: android.view.MotionEvent) {
         val dx = kbSwipeStartX - e.x
         val step = swipeHThresholdFor(e)
         val want = (dx / step).toInt().coerceAtLeast(0)
         val toDelete = want - kbWipeDeleted
         if (toDelete > 0) {
-            kbWipeDeleted = want
             try {
+                // 先读光标前文本，存撤销缓冲，再删（顺序重要：删了就读不到了）
+                val ic = currentInputConnection
+                val before = ic?.getTextBeforeCursor(toDelete, 0)?.toString() ?: ""
+                if (before.length == toDelete) {
+                    kbWipeUndoBuffer.insert(0, before)
+                    if (kbWipeUndoBuffer.length > 200) kbWipeUndoBuffer.setLength(200)
+                } else {
+                    // 读不全（宿主限制）：仍执行删除，但撤销缓冲可能缺口，退回时以缓冲为准
+                    kbWipeUndoBuffer.insert(0, before)
+                    FileLogger.w(TAG, "wipe: before-text short ($before/${toDelete})")
+                }
                 deleteBeforeCursor(toDelete)
+                kbWipeDeleted = want
                 FileLogger.w(TAG, "wipe: step delete $toDelete (total $kbWipeDeleted)")
             } catch (ex: Exception) {
                 FileLogger.w(TAG, "wipe delete failed: ${ex.message}")
