@@ -2153,6 +2153,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val e = event ?: return super.onKeyDown(keyCode, event)
+        // v9.19 飞字防误触：记录按键时间；手势进行中一旦有按键，本次手势作废
+        kbLastKeyAt = android.os.SystemClock.uptimeMillis()
+        if (kbSwipeStartY >= 0f) kbSwipeInvalid = true
         // 物理 Shift 单击切中英文的组合检测：Shift 按下重置标记，期间任何其他键按下即视为组合
         // （如 Shift+字母大写），抬起时不再触发切换。
         if (isShiftKeyCode(keyCode)) {
@@ -2627,8 +2630,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private var kbSwipeStartY = -1f
     private var kbSwipeStartX = -1f
     private var kbSwipeTriggered = false
+    private var kbSwipeInvalid = false
     private var kbLastY = -1f
     private var kbLastSwipeAt = 0L
+    /** 最近一次按键时间（防误触：打字期间的手指位移不算上滑）。 */
+    private var kbLastKeyAt = 0L
     /** 飞字开关/灵敏度（输入法弹出时从设置读取）。 */
     private var hwSwipeSelectEnabled = true
     private var hwSwipeSensitivity = 5
@@ -2774,36 +2780,73 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             kbSwipeTriggered = false
             return super.onGenericMotionEvent(event)
         }
-        // v9.18：触发阈值改为按触摸板 Y 轴量程的比例（灵敏度 1→22% .. 10→4%），
-        // 固定像素阈值对不同设备量程表现差异太大。
-        val threshold = swipeThresholdFor(e)
+        // v9.19：改为「抬手才判定」——打字过程中手指换位再也不会半途触发；
+        // 且手势开始前 200ms 内 / 手势期间有按键 → 本次作废（真打字时几乎每 0.3s 就有按键）。
         when (e.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN,
             android.view.MotionEvent.ACTION_POINTER_DOWN -> {
-                kbSwipeStartY = e.y
                 kbSwipeStartX = e.x
+                kbSwipeStartY = e.y
                 kbLastY = e.y
                 kbSwipeTriggered = false
+                kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                if (!kbSwipeTriggered && kbSwipeStartY >= 0f &&
-                    (kbSwipeStartY - e.y) > threshold
-                ) {
-                    kbSwipeTriggered = true
-                    triggerSwipeCommit(e)
-                }
+                // 只在 ACTION_UP 时判定，这里仅记录终点
                 kbLastY = e.y
             }
             android.view.MotionEvent.ACTION_UP,
-            android.view.MotionEvent.ACTION_POINTER_UP,
+            android.view.MotionEvent.ACTION_POINTER_UP -> {
+                if (!kbSwipeInvalid) {
+                    val dy = kbSwipeStartY - e.y
+                    val dx = e.x - kbSwipeStartX
+                    val thrY = swipeThresholdFor(e)
+                    val thrX = swipeHThresholdFor(e)
+                    when {
+                        // 上滑（垂直主导）→ 按水平区域选对应候选
+                        dy > thrY && kotlin.math.abs(dx) < dy * 0.8f -> triggerSwipeCommit(e)
+                        // 左滑（水平主导）→ 清空编码重新打
+                        dx < -thrX && kotlin.math.abs(dy) < kotlin.math.abs(dx) * 0.6f ->
+                            clearBySwipeLeft()
+                    }
+                }
+                kbSwipeTriggered = false
+                kbSwipeInvalid = false
+                kbSwipeStartY = -1f
+                kbSwipeStartX = -1f
+                kbLastY = -1f
+            }
             android.view.MotionEvent.ACTION_CANCEL -> {
                 kbSwipeTriggered = false
+                kbSwipeInvalid = false
                 kbSwipeStartY = -1f
                 kbSwipeStartX = -1f
                 kbLastY = -1f
             }
         }
         return true
+    }
+
+    /** 左滑清空阈值（设备 X 量程比例，12% ≈ 键盘上挪过一到两列）。 */
+    private fun swipeHThresholdFor(e: android.view.MotionEvent): Float {
+        val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
+        val span = xRange?.let { it.max - it.min } ?: 0f
+        return if (span > 1f) span * 0.12f
+        else resources.displayMetrics.widthPixels * 0.12f
+    }
+
+    /** 左滑清空：清掉当前输入编码（已上屏文字不动），重新开始输入。 */
+    private fun clearBySwipeLeft() {
+        val now = System.currentTimeMillis()
+        if (now - kbLastSwipeAt < 400L) return
+        kbLastSwipeAt = now
+        try {
+            rimeEngine.clearComposition()
+            FileLogger.w(TAG, "swipeLeft: clear composition")
+            Toast.makeText(this, "已清空，重新输入", Toast.LENGTH_SHORT).show()
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "swipeLeft clear failed: ${ex.message}")
+        }
     }
 
     /** 灵敏度 → 触发阈值（设备 Y 量程比例）。量程拿不到时退回屏幕高度 8%。 */

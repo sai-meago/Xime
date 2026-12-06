@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -39,7 +40,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,17 +101,14 @@ fun HardwareKeyboardCandidateBar(
 
     var actualCardHeight by remember { mutableIntStateOf(estCardHeightPx) }
 
-    // 空闲态：无编码且无候选。此时只显示一根「光标竖线」提示输入法已启用、及当前打字位置，
-    // 不画卡片背景/阴影/边框，避免在宿主输入框里出现突兀的小黑块。
+    // 空闲态：无编码且无候选。
+    // v9.19：按用户反馈移除空闲光标竖线（宿主上报坐标不可靠、位置总不对），空闲态不渲染任何内容。
     val isIdle = displayText.isEmpty() && candidates.isEmpty()
-    val idleLineHeightPx = with(density) { 24.dp.toPx() }.roundToInt()
-
-    // 空闲竖线仅在宿主上报了有效光标坐标（onUpdateCursorAnchorInfo）时显示；
-    // 无坐标（宿主未上报/未聚焦）直接不渲染，避免竖线落在错误位置（如输入框外、屏幕中部）。
-    if (isIdle && !(cursorVisible && cursorY > 0 && cursorX > 0)) {
+    if (isIdle) {
         onCardBoundsChanged?.invoke(null)
         return
     }
+    val idleLineHeightPx = with(density) { 24.dp.toPx() }.roundToInt()
     // cursorY 为宿主光标【底部】坐标（Service 取 insertionMarkerBottom / characterBounds.bottom）：
     // 竖线以其为底端、向上绘制，正好覆盖宿主光标行高，不会再穿出输入框下边界。
     val idleXPx = with(density) {
@@ -127,8 +124,8 @@ fun HardwareKeyboardCandidateBar(
         if (isIdle) {
             idleXPx
         } else if (pinToBottom) {
-            // 贴底模式：水平居中
-            (screenWidthPx - halfEstPx * 2).coerceAtLeast(0) / 2
+            // 贴底模式：铺满整行（v9.19：候选均分宽度，与键盘上滑区域对齐）
+            0
         } else {
             val relX = cursorX - viewLoc[0]
             val maxX = (screenWidthPx - halfEstPx * 2 - marginPx).coerceAtLeast(marginPx)
@@ -169,8 +166,10 @@ fun HardwareKeyboardCandidateBar(
         Box(
             modifier = Modifier
                 .offset { IntOffset(cardXPx, cardYPx) }
-                .widthIn(min = 160.dp, max = maxCardWidthDp.dp)
-                .wrapContentWidth()
+                .then(
+                    if (pinToBottom) Modifier.fillMaxWidth()
+                    else Modifier.widthIn(min = 160.dp, max = maxCardWidthDp.dp).wrapContentWidth()
+                )
                 .then(
                     if (isIdle) {
                         // 空闲态：仅光标竖线，无卡片背景/阴影/圆角，避免压黑宿主输入框
@@ -209,7 +208,10 @@ fun HardwareKeyboardCandidateBar(
                         top = if (isIdle) 0.dp else 4.dp,
                         bottom = if (isIdle) 0.dp else 4.dp
                     )
-                    .widthIn(max = maxCardWidthDp.dp - 24.dp)
+                    .then(
+                        if (pinToBottom) Modifier.fillMaxWidth()
+                        else Modifier.widthIn(max = maxCardWidthDp.dp - 24.dp)
+                    )
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -225,56 +227,54 @@ fun HardwareKeyboardCandidateBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    // 光标竖线：无论是否已有编码都显示，提示当前可输入位置（空输入也能看到光标）
-                    Box(
-                        modifier = Modifier
-                            .padding(start = if (displayText.isEmpty()) 0.dp else 3.dp)
-                            .width(2.dp)
-                            .height(22.dp)
-                            .background(activeColor)
-                    )
                 }
 
                 if (candidates.isNotEmpty()) {
-                    // 单行横向滚动：候选词不自动换行（长词/数量多时可横滑），
-                    // 首位候选始终固定在最左，避免换行把首个候选挤到下一行影响选字。
-                    val hScrollState = rememberScrollState()
+                    // v9.19：候选按页等宽均分（每列居中），与键盘上滑选字的水平区域一一对应：
+                    // 左列=第1个候选、中列=中间、右列=最后一个。量多时列变窄但仍单行。
+                    val shown = candidates.take(pageSize.coerceIn(1, 30))
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(hScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        candidates.take(pageSize.coerceIn(1, 30)).forEachIndexed { index, candidate ->
+                        shown.forEachIndexed { index, candidate ->
                             val isActive = index == highlightIndex
                             val label = (index + 1) % 10
                             val labelText = if (index == 9) "0" else "$label"
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable(enabled = onCandidateClick != null) {
-                                        onCandidateClick?.invoke(index)
-                                    }
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "$labelText $candidate",
-                                        fontSize = candidateTextSize.sp,
-                                        color = if (isActive) selectedTextColor else candidateTextColor,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        fontFamily = AppFonts.candidateFontFamily
-                                    )
-                                    if (index < candidateComments.size) {
-                                        val comment = candidateComments[index]
-                                        if (comment.isNotBlank()) {
-                                            Text(
-                                                text = comment,
-                                                fontSize = (candidateTextSize - 4).coerceAtLeast(9).sp,
-                                                color = candidateTextColor.copy(alpha = 0.6f),
-                                                maxLines = 1,
-                                                fontFamily = AppFonts.commentFontFamily
-                                            )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = onCandidateClick != null) {
+                                            onCandidateClick?.invoke(index)
+                                        }
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "$labelText $candidate",
+                                            fontSize = candidateTextSize.sp,
+                                            color = if (isActive) selectedTextColor else candidateTextColor,
+                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontFamily = AppFonts.candidateFontFamily
+                                        )
+                                        if (index < candidateComments.size) {
+                                            val comment = candidateComments[index]
+                                            if (comment.isNotBlank()) {
+                                                Text(
+                                                    text = comment,
+                                                    fontSize = (candidateTextSize - 4).coerceAtLeast(9).sp,
+                                                    color = candidateTextColor.copy(alpha = 0.6f),
+                                                    maxLines = 1,
+                                                    fontFamily = AppFonts.commentFontFamily
+                                                )
+                                            }
                                         }
                                     }
                                 }
