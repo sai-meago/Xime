@@ -2877,6 +2877,30 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         else resources.displayMetrics.widthPixels * 0.08f
     }
 
+
+    /** 左滑清空：清掉当前输入编码（已上屏文字不动），重新开始输入。 */
+    private fun clearBySwipeLeft() {
+        val now = System.currentTimeMillis()
+        if (now - kbLastSwipeAt < 400L) return
+        kbLastSwipeAt = now
+        try {
+            rimeEngine.clearComposition()
+            candidateState.value = candidateState.value.copy(
+                candidates = emptyList(),
+                candidateComments = emptyList(),
+                inputText = "",
+                preeditText = "",
+                isComposing = false,
+                hasNextPage = false,
+                hasPrevPage = false,
+            )
+            FileLogger.w(TAG, "swipeLeft: clear composition")
+            Toast.makeText(this, "已清空，重新输入", Toast.LENGTH_SHORT).show()
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "swipeLeft clear failed: ${ex.message}")
+        }
+    }
+
     /** 左滑触发/删除步进阈值（X 量程 8%）。 */
     private fun swipeHThresholdFor(e: android.view.MotionEvent): Float {
         val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
