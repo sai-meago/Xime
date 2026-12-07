@@ -191,9 +191,9 @@ object SettingsPreferences {
         getPrefs(context).edit().putBoolean(KEY_HW_GESTURE_TRAIL_ENABLED, enabled).apply()
     }
 
-    /** 回车选词（组合态回车选首选），默认关（保持回车=上屏编码）。 */
+    /** 回车选词（组合态回车选候选），默认开（保持 v9.21 起的回车选词行为）。 */
     fun isHwEnterSelectWord(context: Context): Boolean =
-        getPrefs(context).getBoolean(KEY_HW_ENTER_SELECT_WORD, false)
+        getPrefs(context).getBoolean(KEY_HW_ENTER_SELECT_WORD, true)
 
     fun setHwEnterSelectWord(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_HW_ENTER_SELECT_WORD, enabled).apply()

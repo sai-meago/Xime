@@ -328,7 +328,7 @@ fun LayoutDisplaySettingsContent(
                     SettingsToggleItem(
                         icon = Icons.AutoMirrored.TwoTone.KeyboardReturn,
                         title = "回车选词",
-                        subtitle = "开启后回车直接上屏首选候选（同空格）；关闭时回车按当前编码上屏",
+                        subtitle = "开启：回车选候选（同空格）；关闭：回车不上屏候选，按当前编码原样上屏",
                         checked = hwEnterSelectWord,
                         onCheckedChange = { enabled ->
                             hwEnterSelectWord = enabled

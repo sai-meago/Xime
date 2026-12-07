@@ -2250,8 +2250,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     highlightIndex.intValue = (highlightIndex.intValue - 1).coerceAtLeast(0)
                     return true
                 }
-                KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER -> {
+                KeyEvent.KEYCODE_SPACE -> {
                     if (candidateState.value.candidates.isNotEmpty()) {
+                        keyRouter.selectCandidate(highlightIndex.intValue)
+                        highlightIndex.intValue = 0
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_ENTER -> {
+                    // v9.22 回车选词开关（物理键盘回车不走 ImeKeyRouter 的 enter 分支，
+                    // 必须先在这里分支）：开=回车选候选（同空格，选高亮项）；
+                    // 关=不拦截，落到下方 keyRouter.handleKeyPress("enter") 按原编码上屏。
+                    if (SettingsPreferences.isHwEnterSelectWord(this) &&
+                        candidateState.value.candidates.isNotEmpty()
+                    ) {
                         keyRouter.selectCandidate(highlightIndex.intValue)
                         highlightIndex.intValue = 0
                         return true
