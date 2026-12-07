@@ -2682,6 +2682,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private var hwGestureTrailEnabled = true
     /** v9.22：手势透明光效层（挂在 inputArea 顶层，底部对齐）。 */
     private var gestureTrail: GestureTrailView? = null
+    /** v9.24：键盘触摸板设备 ID（首次识别后锁定，同设备任何来源事件一律吸收，
+     *  防指针加速层把触摸板事件重标成 SOURCE_MOUSE 后透传成宿主点击）。 */
+    private var kbTouchpadDeviceId = -1
 
 
 
@@ -2822,12 +2825,25 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      */
     override fun onGenericMotionEvent(event: android.view.MotionEvent?): Boolean {
         val e = event ?: return super.onGenericMotionEvent(event)
-        val fromKbTouchpad = e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) ||
+        // v9.24：触摸板按“设备”而非“事件源”识别——ROM 的指针加速层可能把部分触摸板
+        // 事件重标成 SOURCE_MOUSE，单看事件源会漏网，透传后变成宿主鼠标点击（微信等
+        // 输入框被点失焦、光标丢失、字打不进去）。设备能力含 SOURCE_TOUCHPAD 即视为
+        // 键盘触摸板，锁定其 deviceId，该设备今后任何来源的事件一律吸收。
+        val device = e.device
+        val deviceIsKbTouchpad =
+            device != null && (device.sources and android.view.InputDevice.SOURCE_TOUCHPAD) != 0
+        if (deviceIsKbTouchpad && kbTouchpadDeviceId < 0) {
+            kbTouchpadDeviceId = e.deviceId
+            FileLogger.w(TAG, "gesture: lock touchpad deviceId=${e.deviceId} name=${device?.name}")
+        }
+        val eventIsKbTouchpad = e.isFromSource(android.view.InputDevice.SOURCE_TOUCHPAD) ||
             e.isFromSource(android.view.InputDevice.SOURCE_TOUCH_NAVIGATION)
+        val absorb = eventIsKbTouchpad || deviceIsKbTouchpad ||
+            (kbTouchpadDeviceId >= 0 && e.deviceId == kbTouchpadDeviceId)
         // 非键盘触摸板事件（鼠标等）：走系统默认分发
-        if (!fromKbTouchpad) return super.onGenericMotionEvent(event)
-        // 手势总开关关闭：功能全部停用，但事件仍由输入法吸收（防透传，见上方注释）
-        if (!hwSwipeSelectEnabled) return true
+        if (!absorb) return super.onGenericMotionEvent(event)
+        // v9.24：不再用“上滑选字”开关一票否决所有手势——各手势由自己的开关独立控制，
+        // 事件无论如何一律吸收（防透传）。
         val composing = candidateState.value.isComposing &&
             candidateState.value.candidates.isNotEmpty()
         // 光标模式下开始打字（出现编码/候选）→ 自动退出光标模式，避免手势互相打架
@@ -2956,7 +2972,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
             android.view.MotionEvent.ACTION_UP,
             android.view.MotionEvent.ACTION_POINTER_UP -> {
-                if (!kbSwipeInvalid && kbSwipeMode == KB_SWIPE_COMPOSING) {
+                if (!kbSwipeInvalid && kbSwipeMode == KB_SWIPE_COMPOSING && hwSwipeSelectEnabled) {
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
                     val thrY = swipeThresholdFor(e)
@@ -3512,7 +3528,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 ),
             )
             gestureTrail = trail
-        } catch (_: Exception) {
+            FileLogger.w(TAG, "gestureTrail: attached to inputArea (children=${area.childCount})")
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "gestureTrail: attach failed: ${ex.message}")
         }
     }
 
@@ -3533,6 +3551,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val trail = gestureTrail ?: return
         when (mode) {
             KB_SWIPE_COMPOSING -> {
+                if (!hwSwipeSelectEnabled) return
                 val dy = kbSwipeStartY - e.y
                 if (dy <= 0f) return
                 val thr = swipeThresholdFor(e).coerceAtLeast(1f)
@@ -3572,6 +3591,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 每次弹出只做两次资源读取对比，取色未变时零成本。
         KeyboardThemes.refreshDynamicSchemes(this)
         clipboardSyncBridge?.pullOnce()
+        // v9.24：窗口每次显示都确认光效层挂载（宿主切换/窗口重建后自愈）
+        ensureGestureTrail()
     }
     
     private fun clearInputState() {
