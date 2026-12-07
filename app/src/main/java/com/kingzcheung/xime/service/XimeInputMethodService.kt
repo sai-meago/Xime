@@ -2863,11 +2863,17 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     kbSwipeStartY = e.y
                     kbLastY = e.y
                     kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
-                    // 双击检测（非打字态、设置开启）：两次按下间隔 <320ms 且位置接近 → 光标模式
+                    // v9.25 双击检测修误触（"打不进文本框"元凶）：打字时每次按键也会产生触摸
+                    // 按下，快速打字相邻两键间隔 <300ms、位置又近，会被误判成双击进光标模式。
+                    // 现在要求：刚按过键 400ms 内的触摸不算双击；双击间隔限 120~300ms；容差收紧。
                     val now = android.os.SystemClock.uptimeMillis()
-                    val near = kotlin.math.abs(e.x - kbLastTapX) < 210f &&
-                        kotlin.math.abs(e.y - kbLastTapY) < 90f
-                    if (hwCursorModeEnabled && now - kbLastTapAt < 320L && near) {
+                    val sinceLastTap = now - kbLastTapAt
+                    val near = kotlin.math.abs(e.x - kbLastTapX) < 130f &&
+                        kotlin.math.abs(e.y - kbLastTapY) < 60f
+                    val typingCooldown = (now - kbLastKeyAt) < 400L
+                    if (hwCursorModeEnabled && !typingCooldown && !kbSwipeInvalid &&
+                        sinceLastTap in 120L..300L && near
+                    ) {
                         // 三击防重入：双击未消费前第三击不重复触发
                         if (now - kbCursorModeToggledAt > 500L) {
                             hwCursorMode = !hwCursorMode
@@ -2882,7 +2888,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                             if (hwCursorMode && hwGestureTrailEnabled) gestureTrail?.showCursor(kbXRatio(e))
                             else gestureTrail?.fadeOut()
                         }
-                        kbSwipeStartX = -1f
+                        // v9.25：进入/退出光标模式后重新记滑动起点。此前置 -1 会让后续
+                        // 滑动被算成巨大位移，每帧狂发 DPAD 左右键，光标乱跳、宿主失焦。
+                        kbSwipeStartX = e.x
+                        kbSwipeStartY = e.y
                         return true
                     }
                     kbLastTapAt = now
@@ -2972,6 +2981,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
             android.view.MotionEvent.ACTION_UP,
             android.view.MotionEvent.ACTION_POINTER_UP -> {
+                var swipeSelectDone = false
                 if (!kbSwipeInvalid && kbSwipeMode == KB_SWIPE_COMPOSING && hwSwipeSelectEnabled) {
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
@@ -2979,7 +2989,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     val thrX = swipeHThresholdFor(e)
                     // v9.20 垂直约束放宽 0.6→0.85、门槛 12%→8%（修复左滑无反应）
                     when {
-                        dy > thrY && kotlin.math.abs(dx) < dy * 0.85f -> triggerSwipeCommit(e)
+                        dy > thrY && kotlin.math.abs(dx) < dy * 0.85f ->
+                            swipeSelectDone = triggerSwipeCommit(e)
                         dx < -thrX && kotlin.math.abs(dy) < kotlin.math.abs(dx) * 0.85f ->
                             clearBySwipeLeft()
                         else -> FileLogger.w(
@@ -2987,15 +2998,28 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                 "thrX=${-thrX.toInt()} thrY=${thrY.toInt()} no-match"
                         )
                     }
+                    // v9.25 抬手补最后一帧：选字成功时光柱冲顶再渐隐（快速滑动中间帧少，
+                    // 不补帧会"一闪而过/看不见"——这是"动画只用一次"的主因）
+                    if (swipeSelectDone && hwGestureTrailEnabled) {
+                        gestureTrail?.showSelect(kbXRatio(e), 1f)
+                    }
                 } else if (kbSwipeMode == KB_SWIPE_WIPE) {
                     if (kbWipeDeleted > 0) {
                         Toast.makeText(this, "拂除 $kbWipeDeleted 字", Toast.LENGTH_SHORT).show()
                         FileLogger.w(TAG, "wipe: released, deleted=$kbWipeDeleted")
+                        // v9.25：补最后一帧，整条光带渐隐
+                        if (hwGestureTrailEnabled) {
+                            gestureTrail?.showWipe(kbXRatioOf(kbSwipeStartX, e), kbXRatio(e))
+                        }
                     }
                 } else if (kbSwipeMode == KB_SWIPE_UNDO) {
                     if (kbUndoRestored > 0) {
                         Toast.makeText(this, "已退回 $kbUndoRestored 字", Toast.LENGTH_SHORT).show()
                         FileLogger.w(TAG, "undo: released, restored=$kbUndoRestored")
+                        // v9.25：补最后一帧
+                        if (hwGestureTrailEnabled) {
+                            gestureTrail?.showUndo(kbXRatioOf(kbSwipeStartX, e), kbXRatio(e))
+                        }
                     }
                 }
                 kbSwipeTriggered = false
@@ -3182,14 +3206,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 上滑上屏：按滑动位置选择对应区域的候选（对齐黑莓飘字——滑在左侧选第 1 个、
      * 中间选中部、右侧选最后一个）。N 个候选把触摸板 X 量程均分为 N 区。
      */
-    private fun triggerSwipeCommit(e: android.view.MotionEvent) {
+    private fun triggerSwipeCommit(e: android.view.MotionEvent): Boolean {
         val now = System.currentTimeMillis()
-        if (now - kbLastSwipeAt < 400L) return // 防抖
+        if (now - kbLastSwipeAt < 400L) return false // 防抖
         kbLastSwipeAt = now
         val candidates = candidateState.value.candidates
         if (candidates.isEmpty()) {
             FileLogger.w(TAG, "swipe: no candidate")
-            return
+            return false
         }
         val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
         val xMin = xRange?.min ?: 0f
@@ -3206,8 +3230,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     "commit=${candidates[index]} sens=$hwSwipeSensitivity"
             )
             Toast.makeText(this, "上滑选字：${candidates[index]}", Toast.LENGTH_SHORT).show()
+            return true
         } catch (ex: Exception) {
             FileLogger.w(TAG, "swipe commit failed: ${ex.message}")
+            return false
         }
     }
 
@@ -3548,6 +3574,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** v9.22：手势光效喂数据（打字态上滑光柱 / 拂除红带 / 撤销绿带 / 光标模式指示）。 */
     private fun feedGestureTrail(e: android.view.MotionEvent, mode: Int) {
         if (!hwGestureTrailEnabled) return
+        // v9.25：光效层若因窗口重建脱离窗口树，自动重挂（此前会静默失效）
+        if (gestureTrail?.isAttachedToWindow != true) ensureGestureTrail()
         val trail = gestureTrail ?: return
         when (mode) {
             KB_SWIPE_COMPOSING -> {
