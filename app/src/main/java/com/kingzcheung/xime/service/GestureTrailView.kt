@@ -43,6 +43,8 @@ class GestureTrailView(context: Context) : View(context) {
     /** 整体透明度（1=显示，0=完全透明）。改名 fadeAlpha 避免遮蔽 View.alpha。 */
     private var fadeAlpha = 0f
     private var fadeAnim: ValueAnimator? = null
+    /** 底部系统导航栏高度（px）。光效不能画到导航栏底下，否则在最底部看不见。 */
+    private var bottomInsetPx = 0f
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
@@ -56,6 +58,13 @@ class GestureTrailView(context: Context) : View(context) {
     }
 
     // ===== 外部喂入接口（主线程调用） =====
+
+    fun setBottomInset(px: Float) {
+        if (bottomInsetPx != px) {
+            bottomInsetPx = px.coerceAtLeast(0f)
+            invalidate()
+        }
+    }
 
     fun showSelect(xRatio: Float, progress: Float) {
         mode = Mode.SELECT
@@ -138,38 +147,54 @@ class GestureTrailView(context: Context) : View(context) {
     /** 上滑选字：候选列柔光 + 竖直光柱 + 顶部光晕。 */
     private fun drawSelect(canvas: Canvas, w: Float, h: Float) {
         val cx = w * xRatio
-        val bottom = h - dp(12f)
+        val bottom = (h - bottomInsetPx - dp(12f)).coerceAtLeast(dp(24f))
         val barH = dp(96f)
         val colW = dp(76f)
         val beamMax = dp(150f)
         val beamH = beamMax * (0.25f + 0.75f * progress)
         val beamTop = (bottom - beamH).coerceAtLeast(dp(8f))
 
-        // 1) 候选列柔光（径向渐变，全部低 alpha）
+        // 1) 候选列柔光（蓝色，浅色候选栏上也看得见）
         paint.shader = RadialGradient(
-            cx, bottom, colW * 0.95f,
-            intArrayOf(a(0x1E, 0x9CC2FF), a(0x00, 0x9CC2FF)),
+            cx, bottom, colW * 1.05f,
+            intArrayOf(a(0x66, 0x6EC6FF), a(0x00, 0x6EC6FF)),
             null, Shader.TileMode.CLAMP
         )
         rect.set(cx - colW / 2f, bottom - barH, cx + colW / 2f, bottom)
         canvas.drawRect(rect, paint)
 
-        // 2) 竖直柔光柱（白芯）
+        // 1.5) 候选栏顶边高光条，强化“选中这一列”的反馈
         paint.shader = LinearGradient(
-            cx, bottom, cx, beamTop,
-            intArrayOf(a(0x4D, 0xFFFFFF), a(0x00, 0xFFFFFF)),
+            cx - colW / 2f, 0f, cx + colW / 2f, 0f,
+            intArrayOf(a(0x00, 0x8FD8FF), a(0xCC, 0x8FD8FF), a(0x00, 0x8FD8FF)),
             null, Shader.TileMode.CLAMP
         )
-        rect.set(cx - dp(11f), beamTop, cx + dp(11f), bottom)
-        canvas.drawRoundRect(rect, dp(8f), dp(8f), paint)
+        rect.set(cx - colW / 2f, bottom - barH + dp(2f), cx + colW / 2f, bottom - barH + dp(7f))
+        canvas.drawRoundRect(rect, dp(3f), dp(3f), paint)
+
+        // 2) 竖直柔光柱（蓝晕 + 白芯，避免白底上看不见）
+        paint.shader = LinearGradient(
+            cx, bottom, cx, beamTop,
+            intArrayOf(a(0xC8, 0x8FD8FF), a(0x00, 0x8FD8FF)),
+            null, Shader.TileMode.CLAMP
+        )
+        rect.set(cx - dp(14f), beamTop, cx + dp(14f), bottom)
+        canvas.drawRoundRect(rect, dp(10f), dp(10f), paint)
+        paint.shader = LinearGradient(
+            cx, bottom, cx, beamTop,
+            intArrayOf(a(0xE6, 0xFFFFFF), a(0x00, 0xFFFFFF)),
+            null, Shader.TileMode.CLAMP
+        )
+        rect.set(cx - dp(5f), beamTop, cx + dp(5f), bottom)
+        canvas.drawRoundRect(rect, dp(4f), dp(4f), paint)
 
         // 3) 顶部光晕
         paint.shader = RadialGradient(
-            cx, beamTop, dp(44f),
-            intArrayOf(a(0x59, 0xC7DCFF), a(0x00, 0xC7DCFF)),
+            cx, beamTop, dp(52f),
+            intArrayOf(a(0x99, 0xB6E6FF), a(0x00, 0xB6E6FF)),
             null, Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, beamTop, dp(44f), paint)
+        canvas.drawCircle(cx, beamTop, dp(52f), paint)
         paint.shader = null
     }
 
@@ -180,7 +205,7 @@ class GestureTrailView(context: Context) : View(context) {
         val left = minOf(startX, curX)
         val right = maxOf(startX, curX)
         if (right - left < dp(2f)) return
-        val bandY = h - dp(40f)
+        val bandY = (h - bottomInsetPx - dp(40f)).coerceAtLeast(dp(24f))
 
         // 1) 大面积柔晕（低 alpha，模拟模糊）
         val tintR = (tint shr 16) and 0xFF
@@ -221,7 +246,7 @@ class GestureTrailView(context: Context) : View(context) {
 
     /** 光标模式：底部淡蓝光条 + 左右箭头。 */
     private fun drawCursor(canvas: Canvas, w: Float, h: Float) {
-        val bandY = h - dp(38f)
+        val bandY = (h - bottomInsetPx - dp(38f)).coerceAtLeast(dp(24f))
         val cx = w * xRatio
         val half = w * 0.22f
 

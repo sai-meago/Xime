@@ -2965,6 +2965,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
                 kbSwipeMode = if (composing) KB_SWIPE_COMPOSING else KB_SWIPE_NONE
                 kbWipeDeleted = 0
+                // v9.27：按下先给一帧很短的蓝色光柱，快速上滑/中间帧很少时也能看到动画
+                if (composing && hwGestureTrailEnabled && hwSwipeSelectEnabled) {
+                    gestureTrail?.showSelect(kbXRatio(e), 0.12f)
+                }
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 // 拂除模式（非打字态删字）：实时删，每滑过 8% 键宽删 1 字
@@ -3540,33 +3544,45 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      */
     private fun ensureGestureTrail() {
         try {
-            val area = window.window?.decorView
-                ?.findViewById<android.widget.FrameLayout>(android.R.id.inputArea) ?: return
+            // v9.27：直接挂到 IME 窗口的 decorView 最上层。inputArea 里键盘容器可能带
+            // 自己的绘制层级/裁剪，光效画在 inputArea 内仍会被候选栏盖住；decorView
+            // 是整窗根容器，后加的透明层一定在键盘之上。
+            val root = window.window?.decorView as? android.view.ViewGroup ?: return
+            root.clipChildren = false
             val existing = gestureTrail
-            if (existing != null && existing.parent === area) {
-                // v9.26：已在树上也要确认层级——键盘容器由系统在 setInputView 之后
-                // 才 addView 进 inputArea，会压在我们上面，导致光效画了但看不见。
+            if (existing != null && existing.parent === root) {
                 ensureGestureTrailOnTop()
                 return
             }
             existing?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
             val trail = GestureTrailView(this)
-            area.addView(
+            root.addView(
                 trail,
                 android.widget.FrameLayout.LayoutParams(
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.Gravity.BOTTOM,
                 ),
             )
+            // 部分 ROM 会按 Z/elevation 而不是 addView 顺序绘制，光效层必须显式抬高。
+            trail.elevation = 1000f
+            trail.translationZ = 1000f
+            trail.setBottomInset(navBarHeightPx())
             gestureTrail = trail
-            // setInputView 早于系统把键盘容器 addView 到 inputArea，此刻我们会被后加的
-            // 容器盖住；下一次 UI 循环再提到最前（容器此时已入树）。
-            area.post { ensureGestureTrailOnTop() }
-            FileLogger.w(TAG, "gestureTrail: attached to inputArea (children=${area.childCount})")
+            root.post { ensureGestureTrailOnTop() }
+            FileLogger.w(
+                TAG,
+                "gestureTrail: attached to decor (children=${root.childCount}, " +
+                    "inset=${navBarHeightPx().toInt()})",
+            )
         } catch (ex: Exception) {
             FileLogger.w(TAG, "gestureTrail: attach failed: ${ex.message}")
         }
+    }
+
+    /** 底部系统导航栏高度；光效不能画到导航栏底下。 */
+    private fun navBarHeightPx(): Float {
+        val id = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id).toFloat() else 0f
     }
 
     /**
@@ -3576,11 +3592,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      */
     private fun ensureGestureTrailOnTop() {
         val trail = gestureTrail ?: return
-        val area = trail.parent as? android.widget.FrameLayout ?: return
-        if (area.indexOfChild(trail) != area.childCount - 1) {
-            area.bringChildToFront(trail)
-            FileLogger.w(TAG, "gestureTrail: bringChildToFront (children=${area.childCount})")
+        val root = trail.parent as? android.view.ViewGroup ?: return
+        if (root.indexOfChild(trail) != root.childCount - 1) {
+            root.bringChildToFront(trail)
+            FileLogger.w(TAG, "gestureTrail: bringChildToFront (children=${root.childCount})")
         }
+        trail.elevation = 1000f
+        trail.translationZ = 1000f
+        trail.setBottomInset(navBarHeightPx())
     }
 
     /** v9.22：触摸板 X 值归一化（0..1）。 */
@@ -3607,7 +3626,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 val dy = kbSwipeStartY - e.y
                 if (dy <= 0f) return
                 val thr = swipeThresholdFor(e).coerceAtLeast(1f)
-                trail.showSelect(kbXRatio(e), (dy / thr).coerceIn(0f, 1f))
+                // v9.27：光柱不要从 0 开始，否则起手一小段几乎看不见
+                val p = (0.18f + 0.82f * (dy / thr)).coerceIn(0.18f, 1f)
+                trail.showSelect(kbXRatio(e), p)
             }
             KB_SWIPE_WIPE -> trail.showWipe(kbXRatioOf(kbSwipeStartX, e), kbXRatio(e))
             KB_SWIPE_UNDO -> trail.showUndo(kbXRatioOf(kbSwipeStartX, e), kbXRatio(e))
