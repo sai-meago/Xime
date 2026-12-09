@@ -3100,8 +3100,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val xSpan = xRange?.let { it.max - it.min }?.takeIf { it > 1f }
             ?: resources.displayMetrics.widthPixels.toFloat()
         val col = ((kbSwipeStartX - xMin) / xSpan * 10).toInt().coerceIn(0, 9)
-        // Key2 一行 10 键的 Alt 符号（Q行: 1-0；A行: @#&*()-'" 等；取 Q 行数字符号最常用）
-        val altSyms = arrayOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+        // Key2 一行 10 键的 Alt 符号（Q行: 0-9；A行: @#&*()-'" 等；取 Q 行数字符号最常用）
+        // v9.26：数字从 0 起，Q 列=0 … P 列=9（原为 1-0）
+        val altSyms = arrayOf("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
         val sym = altSyms[col]
         try {
             currentInputConnection?.commitText(sym, 1)
@@ -3542,7 +3543,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             val area = window.window?.decorView
                 ?.findViewById<android.widget.FrameLayout>(android.R.id.inputArea) ?: return
             val existing = gestureTrail
-            if (existing != null && existing.parent === area) return
+            if (existing != null && existing.parent === area) {
+                // v9.26：已在树上也要确认层级——键盘容器由系统在 setInputView 之后
+                // 才 addView 进 inputArea，会压在我们上面，导致光效画了但看不见。
+                ensureGestureTrailOnTop()
+                return
+            }
             existing?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
             val trail = GestureTrailView(this)
             area.addView(
@@ -3554,9 +3560,26 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 ),
             )
             gestureTrail = trail
+            // setInputView 早于系统把键盘容器 addView 到 inputArea，此刻我们会被后加的
+            // 容器盖住；下一次 UI 循环再提到最前（容器此时已入树）。
+            area.post { ensureGestureTrailOnTop() }
             FileLogger.w(TAG, "gestureTrail: attached to inputArea (children=${area.childCount})")
         } catch (ex: Exception) {
             FileLogger.w(TAG, "gestureTrail: attach failed: ${ex.message}")
+        }
+    }
+
+    /**
+     * v9.26：光效层必须是 inputArea 最后一个子级。
+     * 根因：setInputView 里挂载光效时键盘容器还没进 inputArea，系统随后 addView
+     * 键盘容器 → 容器在光效之上，底部候选栏/键盘背景把光效完全遮住（动画"没有"）。
+     */
+    private fun ensureGestureTrailOnTop() {
+        val trail = gestureTrail ?: return
+        val area = trail.parent as? android.widget.FrameLayout ?: return
+        if (area.indexOfChild(trail) != area.childCount - 1) {
+            area.bringChildToFront(trail)
+            FileLogger.w(TAG, "gestureTrail: bringChildToFront (children=${area.childCount})")
         }
     }
 
@@ -3576,6 +3599,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         if (!hwGestureTrailEnabled) return
         // v9.25：光效层若因窗口重建脱离窗口树，自动重挂（此前会静默失效）
         if (gestureTrail?.isAttachedToWindow != true) ensureGestureTrail()
+        ensureGestureTrailOnTop()
         val trail = gestureTrail ?: return
         when (mode) {
             KB_SWIPE_COMPOSING -> {
