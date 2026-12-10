@@ -3550,11 +3550,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             val root = window.window?.decorView as? android.view.ViewGroup ?: return
             root.clipChildren = false
             val existing = gestureTrail
-            if (existing != null && existing.parent === root) {
+            // v9.28：parent 还是 root 不代表已重新挂到窗口上——键盘收起后 IME 窗口
+            // 会 detach，再弹出时同一个 decor 被复用，View.parent 仍指向它但
+            // isAttachedToWindow=false。此前这里只看 parent 就直接 return，导致
+            // “第一次能用、第二次再用就再也不显示”。必须同时确认真正 attached。
+            val alive = existing != null && existing.parent === root &&
+                existing.isAttachedToWindow && existing.width > 0 && existing.height > 0
+            if (alive) {
                 ensureGestureTrailOnTop()
                 return
             }
-            existing?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+            existing?.let {
+                (it.parent as? android.view.ViewGroup)?.removeView(it)
+                FileLogger.w(TAG, "gestureTrail: re-attach (attached=${it.isAttachedToWindow})")
+            }
             val trail = GestureTrailView(this)
             root.addView(
                 trail,
