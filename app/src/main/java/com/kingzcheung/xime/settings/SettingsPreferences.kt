@@ -70,6 +70,8 @@ object SettingsPreferences {
     private const val KEY_WUBI_AUTO_SELECT = "wubi_auto_select"
     private const val KEY_WUBI_Z_REVERSE = "wubi_z_reverse"
     private const val KEY_WUBI_LONG_SENTENCE = "wubi_long_sentence"
+    /** v9.30：五笔输入模式（三选一）。旧的两个布尔值降级为兼容镜像。 */
+    private const val KEY_WUBI_INPUT_MODE = "wubi_input_mode"
 
     private const val KEY_RIME_INSTALLATION_ID = "rime_installation_id"
 
@@ -202,12 +204,49 @@ object SettingsPreferences {
     private fun calibKeyFor(packageName: String): String =
         KEY_HW_CURSOR_CALIB_X + "_" + (if (packageName.isBlank()) "default" else packageName)
 
-    /** 五笔四码直接上屏（默认开：与内置 wubi86 方案原行为一致）。 */
+    /**
+     * 五笔输入模式（三选一，互斥）：
+     *  - [FOUR_CODE] 四码上屏：打满四码即上屏，重码时下一键顶第一候选，无法连打长句；
+     *  - [HYBRID] 四码唯一上屏 + 长句连打：四码只对应唯一候选时自动上屏，否则继续组句（推荐）；
+     *  - [LONG_SENTENCE] 长句连打：四码不自动上屏，连续编码组句后空格/数字选词。
+     */
+    enum class WubiInputMode(val storedValue: String) {
+        FOUR_CODE("four_code"),
+        HYBRID("hybrid"),
+        LONG_SENTENCE("long_sentence"),
+    }
+
+    /** 当前输入模式；无存量值时按旧的两个布尔值迁移（原“长句开+四码关”归入智能混合）。 */
+    fun getWubiInputMode(context: Context): WubiInputMode {
+        val raw = getPrefs(context).getString(KEY_WUBI_INPUT_MODE, null)
+        WubiInputMode.values().firstOrNull { it.storedValue == raw }?.let { return it }
+        val prefs = getPrefs(context)
+        val auto = prefs.getBoolean(KEY_WUBI_AUTO_SELECT, false)
+        val sentence = prefs.getBoolean(KEY_WUBI_LONG_SENTENCE, true)
+        if (sentence) return WubiInputMode.HYBRID
+        return if (auto) WubiInputMode.FOUR_CODE else WubiInputMode.LONG_SENTENCE
+    }
+
+    fun setWubiInputMode(context: Context, mode: WubiInputMode) {
+        getPrefs(context).edit()
+            .putString(KEY_WUBI_INPUT_MODE, mode.storedValue)
+            // 兼容镜像：旧代码/旧设置页读到的两个布尔值始终与模式自洽
+            .putBoolean(KEY_WUBI_AUTO_SELECT, mode != WubiInputMode.LONG_SENTENCE)
+            .putBoolean(KEY_WUBI_LONG_SENTENCE, mode != WubiInputMode.FOUR_CODE)
+            .apply()
+    }
+
+    /** 五笔四码直接上屏（由输入模式派生；保留旧接口给非设置页调用）。 */
     fun isWubiAutoSelect(context: Context): Boolean =
-        getPrefs(context).getBoolean(KEY_WUBI_AUTO_SELECT, false)
+        getWubiInputMode(context) != WubiInputMode.LONG_SENTENCE
 
     fun setWubiAutoSelect(context: Context, enabled: Boolean) {
-        getPrefs(context).edit().putBoolean(KEY_WUBI_AUTO_SELECT, enabled).apply()
+        val mode = getWubiInputMode(context)
+        if (enabled) {
+            if (mode == WubiInputMode.LONG_SENTENCE) setWubiInputMode(context, WubiInputMode.FOUR_CODE)
+        } else if (mode != WubiInputMode.LONG_SENTENCE) {
+            setWubiInputMode(context, WubiInputMode.LONG_SENTENCE)
+        }
     }
 
     /** 五笔 Z 键拼音反查（默认关：纯五笔方案追加 reverse_lookup）。 */
@@ -218,12 +257,17 @@ object SettingsPreferences {
         getPrefs(context).edit().putBoolean(KEY_WUBI_Z_REVERSE, enabled).apply()
     }
 
-    /** 五笔长句连打（默认关：开启 enable_sentence 连续编码组句）。 */
+    /** 五笔长句连打（由输入模式派生；FOUR_CODE 下为关闭）。 */
     fun isWubiLongSentence(context: Context): Boolean =
-        getPrefs(context).getBoolean(KEY_WUBI_LONG_SENTENCE, true)
+        getWubiInputMode(context) != WubiInputMode.FOUR_CODE
 
     fun setWubiLongSentence(context: Context, enabled: Boolean) {
-        getPrefs(context).edit().putBoolean(KEY_WUBI_LONG_SENTENCE, enabled).apply()
+        val mode = getWubiInputMode(context)
+        if (enabled) {
+            if (mode == WubiInputMode.FOUR_CODE) setWubiInputMode(context, WubiInputMode.HYBRID)
+        } else if (mode != WubiInputMode.FOUR_CODE) {
+            setWubiInputMode(context, WubiInputMode.FOUR_CODE)
+        }
     }
     
     /** Key2 专用默认设置一次性迁移标记（v9 首次启动写入，之后不再覆盖用户改动）。 */
@@ -238,6 +282,7 @@ object SettingsPreferences {
         val prefs = getPrefs(context)
         if (prefs.getBoolean(KEY_KEY2_DEFAULTS_V9, false)) return
         prefs.edit()
+            .putString(KEY_WUBI_INPUT_MODE, WubiInputMode.HYBRID.storedValue)
             .putBoolean(KEY_WUBI_LONG_SENTENCE, true)
             .putBoolean(KEY_WUBI_AUTO_SELECT, false)
             .putBoolean(KEY_WUBI_Z_REVERSE, true)

@@ -107,6 +107,7 @@ class GestureTrailView(context: Context) : View(context) {
                 invalidate()
                 if (fadeAlpha <= 0.001f) {
                     mode = Mode.NONE
+                    fadeAnim = null
                     invalidate()
                 }
             }
@@ -117,6 +118,7 @@ class GestureTrailView(context: Context) : View(context) {
     /** 立即清空（切换输入法/隐藏键盘时）。 */
     fun resetNow() {
         fadeAnim?.cancel()
+        fadeAnim = null
         fadeAlpha = 0f
         mode = Mode.NONE
         invalidate()
@@ -124,6 +126,7 @@ class GestureTrailView(context: Context) : View(context) {
 
     private fun revive() {
         fadeAnim?.cancel()
+        fadeAnim = null
         fadeAlpha = 1f
         invalidate()
     }

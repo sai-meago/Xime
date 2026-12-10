@@ -274,6 +274,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     internal val keyJobs = Channel<Job>(Channel.UNLIMITED)
     internal val uiEventChannel = Channel<suspend () -> Unit>(Channel.CONFLATED)
 
+    /** 按键看门狗超时（ms）：正常按键 < 100ms，超过此值视为该 job 卡死。 */
+    private val KEY_JOB_STALL_MS = 3_000L
+
+    /** 卡死复位次数（只用于日志，便于判断是否频繁发生）。 */
+    private var stalledKeyJobRecoveries = 0
+
     /**
      * 长按退格合并锁/状态。
      *
@@ -290,6 +296,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     init {
         serviceScope.launch {
             keyJobs.consumeEach { job ->
+                // v9.30 按键看门狗：keyJobs 是单消费者 FIFO，任一 job 卡住不返回，
+                // 后续按键就全部无限排队（表现即“打着打着打不上字”，候选栏也不动）。
+                // 超时只记日志 + 复位可见输入态，不强杀 job：native 调用不可中断，
+                // 中途取消会留下半提交状态；下次再出现可按日志定位卡在哪个环节。
+                val watchdog = serviceScope.launch {
+                    delay(KEY_JOB_STALL_MS)
+                    if (job.isActive) {
+                        FileLogger.e(
+                            TAG,
+                            "key job 超过 ${KEY_JOB_STALL_MS}ms 未完成：疑似卡死，复位组合态",
+                        )
+                        mainHandler.post { recoverFromStalledKeyJob() }
+                    }
+                }
                 try {
                     job.join()
                 } catch (e: CancellationException) {
@@ -298,6 +318,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 } catch (e: Throwable) {
                     // 单个按键任务失败不能让消费者协程退出，否则后续按键/候选点选会永久堆积失效
                     FileLogger.e(TAG, "key job failed, keep consuming", e)
+                } finally {
+                    watchdog.cancel()
                 }
             }
         }
@@ -2682,6 +2704,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private var hwGestureTrailEnabled = true
     /** v9.22：手势透明光效层（挂在 inputArea 顶层，底部对齐）。 */
     private var gestureTrail: GestureTrailView? = null
+    /** 光效层当前挂在哪个窗口上；窗口重建后 token 会变，用于识别旧宿主。 */
+    private var gestureTrailWindowToken: android.os.IBinder? = null
     /** v9.24：键盘触摸板设备 ID（首次识别后锁定，同设备任何来源事件一律吸收，
      *  防指针加速层把触摸板事件重标成 SOURCE_MOUSE 后透传成宿主点击）。 */
     private var kbTouchpadDeviceId = -1
@@ -2863,6 +2887,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     kbSwipeStartY = e.y
                     kbLastY = e.y
                     kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
+                    // v9.28：非打字态手势（拂除/撤回/光标）同样对着当前窗口确认光效层
+                    if (hwGestureTrailEnabled) ensureGestureTrail()
                     // v9.25 双击检测修误触（"打不进文本框"元凶）：打字时每次按键也会产生触摸
                     // 按下，快速打字相邻两键间隔 <300ms、位置又近，会被误判成双击进光标模式。
                     // 现在要求：刚按过键 400ms 内的触摸不算双击；双击间隔限 120~300ms；容差收紧。
@@ -2965,6 +2991,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
                 kbSwipeMode = if (composing) KB_SWIPE_COMPOSING else KB_SWIPE_NONE
                 kbWipeDeleted = 0
+                // v9.28：每次手势按下都对着“当前窗口”重新确认光效层。
+                // 只依赖 isAttachedToWindow 会漏掉“仍挂在已隐藏旧窗口”的情况。
+                if (hwGestureTrailEnabled) ensureGestureTrail()
                 // v9.27：按下先给一帧很短的蓝色光柱，快速上滑/中间帧很少时也能看到动画
                 if (composing && hwGestureTrailEnabled && hwSwipeSelectEnabled) {
                     gestureTrail?.showSelect(kbXRatio(e), 0.12f)
@@ -3359,6 +3388,39 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         )
     }
 
+    /**
+     * v9.30：按键任务卡死后的兜底复位。
+     *
+     * 只复位“看得见的输入态”（候选栏、组合标记、输入框 composing），**不碰 rime 锁**：
+     * 主线程再去等可能被占住的 rimeLock 会变成二次死锁；引擎侧清理另派到按键线程。
+     * 这样即使某个 job 真的卡在 native 调用上，至少不会让界面停在“有候选但打不进字”的状态。
+     */
+    private fun recoverFromStalledKeyJob() {
+        stalledKeyJobRecoveries += 1
+        FileLogger.w(TAG, "stalled key job recovery #$stalledKeyJobRecoveries")
+        runCatching { currentInputConnection?.finishComposingText() }
+        inputBoxComposingActive = false
+        t9PartialSegments.clear()
+        candidateState.value = candidateState.value.copy(
+            candidates = emptyList(),
+            candidateComments = emptyList(),
+            inputText = "",
+            preeditText = "",
+            isComposing = false,
+            associationCandidates = emptyList(),
+            hasNextPage = false,
+            hasPrevPage = false,
+            candidateActions = emptyList(),
+            preeditCaretPos = -1
+        )
+        uiState.value = uiState.value.copy(
+            t9ResetSignal = uiState.value.t9ResetSignal + 1,
+            t9RightCandidateSelectedCount = 0,
+            t9SelectedCandidatePinyin = ""
+        )
+        keyRouter.postRimeJob { rimeEngine.clearComposition() }
+    }
+
     override fun onEvaluateFullscreenMode(): Boolean {
         return false
     }
@@ -3544,24 +3606,38 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      */
     private fun ensureGestureTrail() {
         try {
-            // v9.27：直接挂到 IME 窗口的 decorView 最上层。inputArea 里键盘容器可能带
-            // 自己的绘制层级/裁剪，光效画在 inputArea 内仍会被候选栏盖住；decorView
-            // 是整窗根容器，后加的透明层一定在键盘之上。
-            val root = window.window?.decorView as? android.view.ViewGroup ?: return
-            root.clipChildren = false
+            // v9.29：优先挂到当前键盘容器（它是输入视图本身，随输入视图一起进退），
+            // 容器不可用时回退到 IME decor 根层。光效必须是容器最后一个子级。
+            val decor = window.window?.decorView as? android.view.ViewGroup ?: return
+            decor.clipChildren = false
+            val root = if (::keyboardContainer.isInitialized &&
+                keyboardContainer.isAttachedToWindow &&
+                keyboardContainer.width > 0 && keyboardContainer.height > 0
+            ) {
+                keyboardContainer.clipChildren = false
+                keyboardContainer
+            } else {
+                decor
+            }
             val existing = gestureTrail
             // v9.28：parent 还是 root 不代表已重新挂到窗口上——键盘收起后 IME 窗口
             // 会 detach，再弹出时同一个 decor 被复用，View.parent 仍指向它但
             // isAttachedToWindow=false。此前这里只看 parent 就直接 return，导致
             // “第一次能用、第二次再用就再也不显示”。必须同时确认真正 attached。
             val alive = existing != null && existing.parent === root &&
-                existing.isAttachedToWindow && existing.width > 0 && existing.height > 0
+                existing.isAttachedToWindow && existing.width > 0 && existing.height > 0 &&
+                root.isAttachedToWindow && root.windowVisibility == android.view.View.VISIBLE &&
+                root.windowToken === gestureTrailWindowToken
             if (alive) {
+                // 框架/ROM 可能在收起键盘时把子 View 置为 GONE，父容器还在但不再绘制。
+                existing.visibility = android.view.View.VISIBLE
+                existing.alpha = 1f
                 ensureGestureTrailOnTop()
                 return
             }
             existing?.let {
                 (it.parent as? android.view.ViewGroup)?.removeView(it)
+                gestureTrailWindowToken = null
                 FileLogger.w(TAG, "gestureTrail: re-attach (attached=${it.isAttachedToWindow})")
             }
             val trail = GestureTrailView(this)
@@ -3575,8 +3651,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             // 部分 ROM 会按 Z/elevation 而不是 addView 顺序绘制，光效层必须显式抬高。
             trail.elevation = 1000f
             trail.translationZ = 1000f
+            trail.visibility = android.view.View.VISIBLE
+            trail.alpha = 1f
             trail.setBottomInset(navBarHeightPx())
             gestureTrail = trail
+            gestureTrailWindowToken = root.windowToken
             root.post { ensureGestureTrailOnTop() }
             FileLogger.w(
                 TAG,
@@ -3608,7 +3687,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         }
         trail.elevation = 1000f
         trail.translationZ = 1000f
+        trail.visibility = android.view.View.VISIBLE
         trail.setBottomInset(navBarHeightPx())
+        gestureTrailWindowToken = root.windowToken
     }
 
     /** v9.22：触摸板 X 值归一化（0..1）。 */
@@ -3673,7 +3754,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 每次弹出只做两次资源读取对比，取色未变时零成本。
         KeyboardThemes.refreshDynamicSchemes(this)
         clipboardSyncBridge?.pullOnce()
-        // v9.24：窗口每次显示都确认光效层挂载（宿主切换/窗口重建后自愈）
+        // v9.28：窗口每次显示都把光效层重建一次。键盘收起后 IME 可能复用旧 decor，
+        // 旧 View 仍 attached 在已隐藏的窗口上，只做“检查”会误判为正常；重建最稳。
+        gestureTrail?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        gestureTrail = null
         ensureGestureTrail()
     }
     

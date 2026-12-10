@@ -43,6 +43,7 @@ object WubiEnhanceManager {
     /** 用户手写过这些键则跳过该方案（同模糊拼音的 USER_PATCH_CONFLICT 策略）。 */
     private val conflictKeys = listOf(
         """^[ \t]*["']?speller/auto_select["']?[ \t]*:""",
+        """^[ \t]*["']?speller/auto_select_pattern["']?[ \t]*:""",
         """^[ \t]*["']?speller/max_code_length["']?[ \t]*:""",
         """^[ \t]*["']?translator/enable_sentence["']?[ \t]*:""",
         """^[ \t]*["']?recognizer/patterns/reverse_lookup["']?[ \t]*:""",
@@ -80,19 +81,40 @@ object WubiEnhanceManager {
         return reconcile(
             rimeDir = rimeDir,
             installed = SchemeFiles.installedSchemaIds(rimeDir),
-            autoSelect = SettingsPreferences.isWubiAutoSelect(context),
+            mode = SettingsPreferences.getWubiInputMode(context),
             zReverse = SettingsPreferences.isWubiZReverse(context),
-            longSentence = SettingsPreferences.isWubiLongSentence(context),
         )
     }
 
-    /** 纯文件对账（可单测）：不依赖 Android Context / prefs。 */
+    /**
+     * 兼容旧调用：按两个布尔值推导输入模式。
+     * 四码关 + 长句开 = 纯长句；两者都开 = 智能混合（四码唯一上屏 + 长句连打）。
+     */
     internal fun reconcile(
         rimeDir: File,
         installed: Collection<String>,
         autoSelect: Boolean,
         zReverse: Boolean,
         longSentence: Boolean,
+    ): ReconcileResult = reconcile(
+        rimeDir = rimeDir,
+        installed = installed,
+        mode = modeOf(autoSelect, longSentence),
+        zReverse = zReverse,
+    )
+
+    private fun modeOf(autoSelect: Boolean, longSentence: Boolean) = when {
+        !autoSelect && longSentence -> SettingsPreferences.WubiInputMode.LONG_SENTENCE
+        longSentence -> SettingsPreferences.WubiInputMode.HYBRID
+        else -> SettingsPreferences.WubiInputMode.FOUR_CODE
+    }
+
+    /** 纯文件对账（可单测）：不依赖 Android Context / prefs。 */
+    internal fun reconcile(
+        rimeDir: File,
+        installed: Collection<String>,
+        mode: SettingsPreferences.WubiInputMode,
+        zReverse: Boolean,
     ): ReconcileResult {
         val installedSet = installed.toSet()
         val changed = mutableListOf<String>()
@@ -103,7 +125,7 @@ object WubiEnhanceManager {
             val file = File(rimeDir, "$schemaId.custom.yaml")
             val managed = schemaId in installedSet
             val write = updateCustomFile(file, schemaId, if (managed) {
-                WriteSpec(autoSelect, zReverse, longSentence)
+                WriteSpec(mode, zReverse)
             } else {
                 null
             })
@@ -124,7 +146,7 @@ object WubiEnhanceManager {
         )
     }
 
-    internal data class WriteSpec(val autoSelect: Boolean, val zReverse: Boolean, val longSentence: Boolean)
+    internal data class WriteSpec(val mode: SettingsPreferences.WubiInputMode, val zReverse: Boolean)
 
     internal data class WriteResult(
         val changed: Boolean,
@@ -224,25 +246,31 @@ object WubiEnhanceManager {
     private fun buildBlock(schemaId: String, spec: WriteSpec, absorbCustomPhrase: Boolean): String =
         buildString {
             append(BEGIN).append('\n')
-            // 长句连打需连续编码组句；四码自动上屏/定长会掐断组句，二者互斥——
-            // 开启长句时强制关闭四码上屏（并把 max_code_length 解除为 0，避免 schema
-            // 自带 max_code_length: 4 仍在满 4 码截断长句）。
-            val fourCode = spec.autoSelect && !spec.longSentence
-            if (fourCode) {
-                append("  \"speller/auto_select\": true\n")
-                append("  \"speller/auto_select_unique_candidate\": true\n")
-                append("  \"speller/max_code_length\": 4\n")
-            } else {
-                append("  \"speller/auto_select\": false\n")
-                append("  \"speller/auto_select_unique_candidate\": false\n")
-                // 长句/非四码模式：解除方案自带的 4 码上限，允许连续编码组句
-                append("  \"speller/max_code_length\": 0\n")
+            // 三种输入模式互斥，各自对应的 librime 键：
+            //  FOUR_CODE     打满四码即上屏（max_code_length 4 截断 + auto_select）
+            //  HYBRID        四码唯一才上屏：auto_select_pattern 只认“恰好 4 码”，
+            //                码长上限解除为 0，重码或继续输入时仍按长句组句
+            //  LONG_SENTENCE 不自动上屏，纯连续编码组句
+            when (spec.mode) {
+                SettingsPreferences.WubiInputMode.FOUR_CODE -> {
+                    append("  \"speller/auto_select\": true\n")
+                    append("  \"speller/max_code_length\": 4\n")
+                }
+                SettingsPreferences.WubiInputMode.HYBRID -> {
+                    append("  \"speller/auto_select\": true\n")
+                    append("  \"speller/auto_select_pattern\": \"^[a-z]{4}$\"\n")
+                    append("  \"speller/max_code_length\": 0\n")
+                }
+                SettingsPreferences.WubiInputMode.LONG_SENTENCE -> {
+                    append("  \"speller/auto_select\": false\n")
+                    append("  \"speller/max_code_length\": 0\n")
+                }
             }
-            if (spec.longSentence) {
+            if (spec.mode == SettingsPreferences.WubiInputMode.FOUR_CODE) {
+                append("  \"translator/enable_sentence\": false\n")
+            } else {
                 append("  \"translator/enable_sentence\": true\n")
                 append("  \"translator/max_phrase_length\": 20\n")
-            } else {
-                append("  \"translator/enable_sentence\": false\n")
             }
             val needReverseAppend = spec.zReverse && schemaId in PURE_WUBI
             if (needReverseAppend || absorbCustomPhrase) {

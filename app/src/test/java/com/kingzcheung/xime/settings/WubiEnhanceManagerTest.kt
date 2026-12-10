@@ -53,17 +53,34 @@ assertTrue("wubi86 在适用列表", "wubi86" in result.appliedSchemas)
     }
 
     @Test
-    fun `long sentence writes enable_sentence and forces four-code off`() {
+    fun `hybrid mode auto selects only on exact four codes`() {
         val dir = rimeDir()
         install(dir, "wubi98")
-        // 四码上屏默认开，长句开启时应强制关闭（避免四码一到就上屏、句子组不起来）
+        // v9.30：四码开 + 长句开 = 智能混合——码长不截断（保持长句），
+        // 靠 auto_select_pattern 只认“恰好四码”，四码唯一时才自动上屏。
         reconcile(dir, setOf("wubi98"), autoSelect = true, longSentence = true)
         val text = File(dir, "wubi98.custom.yaml").readText()
         assertTrue(text.contains("\"translator/enable_sentence\": true"))
         assertTrue(text.contains("\"translator/max_phrase_length\": 20"))
-        assertTrue("长句下四码必须关", text.contains("\"speller/auto_select\": false"))
-        // 长句下解除 schema 自带 4 码上限（写 0），否则满 4 码仍截断无法组句
-        assertTrue("长句下应解除码长上限", text.contains("\"speller/max_code_length\": 0"))
+        assertTrue("混合模式保留自动上屏", text.contains("\"speller/auto_select\": true"))
+        assertTrue(
+            "只在恰好四码时判定唯一候选",
+            text.contains("\"speller/auto_select_pattern\": \"^[a-z]{4}$\""),
+        )
+        assertTrue("混合模式不截断码长", text.contains("\"speller/max_code_length\": 0"))
+        assertFalse("旧的无效键已移除", text.contains("auto_select_unique_candidate"))
+    }
+
+    @Test
+    fun `long sentence only writes enable_sentence without auto select`() {
+        val dir = rimeDir()
+        install(dir, "wubi98")
+        reconcile(dir, setOf("wubi98"), autoSelect = false, longSentence = true)
+        val text = File(dir, "wubi98.custom.yaml").readText()
+        assertTrue(text.contains("\"translator/enable_sentence\": true"))
+        assertTrue("纯长句不自动上屏", text.contains("\"speller/auto_select\": false"))
+        assertTrue(text.contains("\"speller/max_code_length\": 0"))
+        assertFalse("纯长句不写判定正则", text.contains("auto_select_pattern"))
     }
 
     @Test

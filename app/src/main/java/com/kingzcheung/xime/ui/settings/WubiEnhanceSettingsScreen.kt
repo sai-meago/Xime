@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -20,6 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -59,26 +61,23 @@ fun WubiEnhanceSettingsContent(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var autoSelect by remember { mutableStateOf(SettingsPreferences.isWubiAutoSelect(context)) }
+    var mode by remember { mutableStateOf(SettingsPreferences.getWubiInputMode(context)) }
     var zReverse by remember { mutableStateOf(SettingsPreferences.isWubiZReverse(context)) }
-    var longSentence by remember { mutableStateOf(SettingsPreferences.isWubiLongSentence(context)) }
-    var savedAutoSelect by remember { mutableStateOf(autoSelect) }
+    var savedMode by remember { mutableStateOf(mode) }
     var savedZReverse by remember { mutableStateOf(zReverse) }
-    var savedLongSentence by remember { mutableStateOf(longSentence) }
     var dirty by remember { mutableStateOf(false) }
     var applying by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var applicable by remember { mutableStateOf<List<String>>(emptyList()) }
 
     fun markDirty() {
-        dirty = autoSelect != savedAutoSelect || zReverse != savedZReverse || longSentence != savedLongSentence
+        dirty = mode != savedMode || zReverse != savedZReverse
     }
 
     suspend fun applyAll() {
         applying = true
-        SettingsPreferences.setWubiAutoSelect(context, autoSelect)
+        SettingsPreferences.setWubiInputMode(context, mode)
         SettingsPreferences.setWubiZReverse(context, zReverse)
-        SettingsPreferences.setWubiLongSentence(context, longSentence)
         val (result, deployOk) = withContext(Dispatchers.IO) {
             val reconciled = WubiEnhanceManager.reconcile(context)
             val ok = if (reconciled.changedSchemas.isNotEmpty()) {
@@ -92,9 +91,8 @@ fun WubiEnhanceSettingsContent(onBack: () -> Unit) {
             WubiEnhanceManager.applicableSchemas(context)
         }
         applying = false
-        savedAutoSelect = autoSelect
+        savedMode = mode
         savedZReverse = zReverse
-        savedLongSentence = longSentence
         dirty = false
         status = buildStatus(result, deployOk, applicable)
     }
@@ -159,37 +157,66 @@ fun WubiEnhanceSettingsContent(onBack: () -> Unit) {
             }
 
             item {
-                SettingsSection(title = tr(R.string.s_shuruzengqiang)) {
-                    WubiToggleRow(
-                        title = tr(R.string.s_sima_zhijie_shangping),
-                        subtitle = tr(R.string.s_sima_shangping_shuoming),
-                        checked = autoSelect,
+                // 三种输入模式互斥，改三选一单选：此前两个开关可同时打开，
+                // 但 librime 里四码截断与长句组句冲突，同时开实际只有长句生效，易误导。
+                SettingsSection(title = tr(R.string.s_wubi_mode_title)) {
+                    WubiModeRow(
+                        title = tr(R.string.s_wubi_mode_hybrid),
+                        subtitle = tr(R.string.s_wubi_mode_hybrid_desc),
+                        selected = mode == SettingsPreferences.WubiInputMode.HYBRID,
                         enabled = !applying,
-                        onCheckedChange = { autoSelect = it; markDirty() },
+                        onClick = {
+                            mode = SettingsPreferences.WubiInputMode.HYBRID
+                            markDirty()
+                        },
                     )
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 16.dp),
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     )
+                    WubiModeRow(
+                        title = tr(R.string.s_wubi_mode_four),
+                        subtitle = tr(R.string.s_wubi_mode_four_desc),
+                        selected = mode == SettingsPreferences.WubiInputMode.FOUR_CODE,
+                        enabled = !applying,
+                        onClick = {
+                            mode = SettingsPreferences.WubiInputMode.FOUR_CODE
+                            markDirty()
+                        },
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 16.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    )
+                    WubiModeRow(
+                        title = tr(R.string.s_wubi_mode_long),
+                        subtitle = tr(R.string.s_wubi_mode_long_desc),
+                        selected = mode == SettingsPreferences.WubiInputMode.LONG_SENTENCE,
+                        enabled = !applying,
+                        onClick = {
+                            mode = SettingsPreferences.WubiInputMode.LONG_SENTENCE
+                            markDirty()
+                        },
+                    )
+                    Text(
+                        text = tr(R.string.s_wubi_mode_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    )
+                }
+            }
+
+            item {
+                SettingsSection(title = tr(R.string.s_shuruzengqiang)) {
                     WubiToggleRow(
                         title = tr(R.string.s_zjian_pinyin_fancha),
                         subtitle = tr(R.string.s_zjian_fancha_shuoming),
                         checked = zReverse,
                         enabled = !applying,
                         onCheckedChange = { zReverse = it; markDirty() },
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 16.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-                    WubiToggleRow(
-                        title = tr(R.string.s_wubi_changju_lianda),
-                        subtitle = tr(R.string.s_wubi_changju_shuoming),
-                        checked = longSentence,
-                        enabled = !applying,
-                        onCheckedChange = { longSentence = it; markDirty() },
                     )
                 }
             }
@@ -246,6 +273,46 @@ fun WubiEnhanceSettingsContent(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WubiModeRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            enabled = enabled,
+        )
     }
 }
 

@@ -1062,19 +1062,27 @@
     <string name="s_fuzzy_shiyongfangan">适用方案</string>
     <string name="s_fuzzy_user_patch_conflict">以下方案已有自定义拼写规则，未自动应用：%1$s</string>
     <string name="s_wubizengqiang">五笔增强</string>
-    <string name="s_wubizengqiang_jianjie">四码上屏、Z键反查、长句连打</string>
+    <string name="s_wubizengqiang_jianjie">输入模式、Z键反查、长句连打</string>
     <string name="s_shuruzengqiang">输入增强</string>
     <string name="s_sima_zhijie_shangping">四码直接上屏</string>
     <string name="s_sima_shangping_shuoming">输入满四码自动上屏首选，无需按空格；五笔拼音混输方案默认未开启</string>
+    <string name="s_wubi_mode_title">输入模式</string>
+    <string name="s_wubi_mode_hybrid">四码唯一上屏 + 长句连打</string>
+    <string name="s_wubi_mode_hybrid_desc">四码只对应唯一候选时直接上屏；有重码或继续输入时按长句连打处理（推荐）</string>
+    <string name="s_wubi_mode_four">四码上屏</string>
+    <string name="s_wubi_mode_four_desc">打满四码即上屏；有重码时下一键顶第一候选，无法再连打长句</string>
+    <string name="s_wubi_mode_long">长句连打</string>
+    <string name="s_wubi_mode_long_desc">四码不自动上屏，连续编码组句后用空格或数字选词</string>
+    <string name="s_wubi_mode_hint">三种模式互斥，只能选一个；四码上屏靠截断四码，长句连打必须放开码长，两者无法同时生效</string>
     <string name="s_zjian_pinyin_fancha">Z键拼音反查</string>
     <string name="s_zjian_fancha_shuoming">忘记字根时按 Z 接拼音查字，候选带五笔编码提示（仅纯五笔方案生效）</string>
     <string name="s_wubi_changju_lianda">长句连打</string>
     <string name="s_wubi_changju_shuoming">连续输入编码自动组词组句，适合长文本（精度略降，可随时关闭）</string>
     <string name="s_wubi_scope_hint">设置写入五笔方案的 custom.yaml 并自动部署生效；五笔拼音混输自带拼音混输、繁体五笔自带 Z 键反查</string>
-    <string name="s_wubi_zreverse_jiaochangju_shuoming">反查结果带五笔编码注释，方便学习字根；四码上屏与长句连打可同时开启</string>
+    <string name="s_wubi_zreverse_jiaochangju_shuoming">反查结果带五笔编码注释，方便学习字根；Z 键反查可与任意输入模式共用</string>
     <string name="s_wubi_none">当前没有已安装的五笔方案</string>
     <string name="s_wubi_user_patch_conflict">以下方案已有手动补丁，未自动应用：%1$s</string>
-    <string name="s_wubi_changju_maodun">长句连打与四码直接上屏互斥：开启长句后四码上屏自动失效，方便连续编码组句</string>
+    <string name="s_wubi_changju_maodun">四码上屏与长句连打机制互斥：四码靠码长截断上屏，长句必须放开码长；想两者兼顾请选「四码唯一上屏 + 长句连打」</string>
     <string name="s_fuzzy_rule_z_zh">z = zh</string>
     <string name="s_fuzzy_rule_c_ch">c = ch</string>
     <string name="s_fuzzy_rule_s_sh">s = sh</string>
