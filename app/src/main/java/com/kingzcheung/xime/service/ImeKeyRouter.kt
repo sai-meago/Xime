@@ -93,6 +93,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         // 空键无任何按键语义，且下游 Rime 路由按 key[0] 取码（key.lowercase()[0]），
         // 空串会越界崩溃（2026-09-14 真机实证：滑动手势 commit 值为空时触发）。
         if (key.isEmpty()) return
+        // v9.32：非单字符键（空格/回车/退格/切换）打断“数字后一位英文”
+        if (key.length != 1) service.disarmLatinAfterDigit()
         if (service.uiState.value.toolPanelInputFocused) {
             val candState = service.candidateState.value
             val hasComposing = candState.isComposing || candState.inputText.isNotEmpty()
@@ -553,6 +555,24 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                         updateCalculatorCandidates()
                     }
                     
+                    // v9.32：数字后一位英文——刚打了数字，紧跟的那一个字母直接按英文原样上屏；
+                    // 只吃一位，之后自动回到中文，不改变中/英模式。
+                    if (!state.isAsciiMode && key.length == 1) {
+                        val kc = key[0]
+                        val letterKey = kc in 'a'..'z' || kc in 'A'..'Z'
+                        if (letterKey && service.consumeLatinAfterDigit()) {
+                            val ch = if (isShifted) key.uppercase() else key.lowercase()
+                            withContext(Dispatchers.Main) { service.commitText(ch) }
+                            return@launch
+                        }
+                        if (kc in '0'..'9') {
+                            // 组合态里的 1~9 是选词，不当成“输入了数字”
+                            if (!candState.isComposing) service.armLatinAfterDigit()
+                        } else if (!letterKey) {
+                            service.disarmLatinAfterDigit()
+                        }
+                    }
+
                     // 数字选词拦截（插件候选变换存在时）：数字键不进入引擎——rime 会自行选
                     // 引擎候选并返回 committedText，绕过插件候选；映射为对应位置显示候选的
                     // 点击（selectCandidateAsync 按 candidateActions 分流上屏）。

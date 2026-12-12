@@ -280,6 +280,28 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** 卡死复位次数（只用于日志，便于判断是否频繁发生）。 */
     private var stalledKeyJobRecoveries = 0
 
+    /** v9.32：当前编辑框所属应用包名（无候选上滑发送只在微信里生效）。 */
+    private var currentEditorPackage: String = ""
+
+    /**
+     * v9.32：数字后一位英文。
+     *
+     * 打过数字后置位；紧接着的那一个字母按英文原样上屏并清除，之后自动回到中文。
+     * 非字母键（空格/符号/退格等）一律清除，避免“隔了几个键才生效”。
+     */
+    @Volatile private var latinAfterDigitArmed = false
+
+    internal fun armLatinAfterDigit() { latinAfterDigitArmed = true }
+
+    internal fun disarmLatinAfterDigit() { latinAfterDigitArmed = false }
+
+    /** 取走并清除标记：true 表示这一次按键要吃“数字后一位英文”。 */
+    internal fun consumeLatinAfterDigit(): Boolean {
+        val armed = latinAfterDigitArmed
+        latinAfterDigitArmed = false
+        return armed
+    }
+
     /**
      * 长按退格合并锁/状态。
      *
@@ -2444,6 +2466,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         super.onStartInput(attribute, restarting)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         loadDarkModePreference()
+        // v9.32：记住当前编辑框所属应用（无候选时上滑发送只在微信生效）
+        currentEditorPackage = attribute?.packageName ?: ""
 
         // 敏感输入框（密码等）判定 + composing 去重标志重置（详见 PluginEventDispatcher）
         pluginEvents.onStartInput(attribute)
@@ -3047,6 +3071,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                             gestureTrail?.showWipe(kbXRatioOf(kbSwipeStartX, e), kbXRatio(e))
                         }
                     }
+                } else if (kbSwipeMode == KB_SWIPE_NONE && !kbSwipeInvalid &&
+                    e.actionMasked == android.view.MotionEvent.ACTION_UP
+                ) {
+                    // v9.32：无候选时上滑 = 发送（仅微信）；下滑 = 换行（所有应用）
+                    val dyUp = kbSwipeStartY - e.y
+                    val dxUp = e.x - kbSwipeStartX
+                    val thrUp = swipeThresholdFor(e)
+                    if (dyUp > thrUp * 1.2f && kotlin.math.abs(dxUp) < dyUp * 0.6f) {
+                        triggerSwipeSend()
+                    } else if (-dyUp > thrUp * 1.2f && kotlin.math.abs(dxUp) < -dyUp * 0.6f) {
+                        // 下滑换行：直接发回车（不 performEditorAction——那会触发“前往/发送”）
+                        sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
+                        FileLogger.w(TAG, "swipe newline: pkg=$currentEditorPackage")
+                    }
                 } else if (kbSwipeMode == KB_SWIPE_UNDO) {
                     if (kbUndoRestored > 0) {
                         Toast.makeText(this, "已退回 $kbUndoRestored 字", Toast.LENGTH_SHORT).show()
@@ -3289,6 +3327,30 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** onUpdateSelection 重入闸门（见 SelectionUpdateGate）。 */
     private val selectionUpdateGate = SelectionUpdateGate()
 
+    /**
+     * v9.32：无候选时上滑 = 发送（仅微信）。
+     *
+     * 微信聊天输入框的 imeOptions 一般是 IME_ACTION_SEND，等价于点右侧“发送”；
+     * 个别会话/多行输入框不是 SEND，就退回发回车（微信开启“回车发送”时同样能发）。
+     * 其他应用一律不动，避免误发短信/邮件。
+     */
+    private fun triggerSwipeSend(): Boolean {
+        if (currentEditorPackage != "com.tencent.mm") return false
+        val ic = currentInputConnection ?: return false
+        val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: 0
+        return try {
+            if (action == EditorInfo.IME_ACTION_SEND) {
+                ic.performEditorAction(EditorInfo.IME_ACTION_SEND)
+            } else {
+                sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
+            }
+            FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action")
+            true
+        } catch (ex: Exception) {
+            FileLogger.w(TAG, "swipe send failed: ${ex.message}")
+            false
+        }
+    }
     /** 自身写入引起的光标位移识别（见 [SelfWriteCaretGuard]）。 */
     private val selfWriteCaret = SelfWriteCaretGuard()
 
