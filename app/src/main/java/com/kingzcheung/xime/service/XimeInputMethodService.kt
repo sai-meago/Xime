@@ -3005,8 +3005,19 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                         return true
                     }
                 }
-                android.view.MotionEvent.ACTION_UP,
                 android.view.MotionEvent.ACTION_POINTER_UP -> {
+                    // v9.36：多指抬手不参与手势判定。原来它与 ACTION_UP 共用一段逻辑，
+                    // 多指时先被当作一次“抬手”复位起点，随后的 ACTION_UP 拿不到有效起点，
+                    // 或反过来把多指位移算成滑动，都会制造幽灵换行。判定统一放在 ACTION_UP。
+                    kbSwipeMode = KB_SWIPE_NONE
+                    kbSwipeStartX = -1f; kbSwipeStartY = -1f; kbLastY = -1f
+                    kbWipeDeleted = 0
+                    kbUndoRestored = 0
+                    kbCursorMoved = 0
+                    gestureTrail?.fadeOut()
+                    return true
+                }
+                android.view.MotionEvent.ACTION_UP -> {
                     // 符号直滑 + v9.33 长距上滑发送 / 长距下滑换行。
                     // 冲突处理：两者都是“无候选时的上滑”，按滑动距离分级——
                     //  短促上滑（≥0.6 阈值）→ 飞字（按列输出数字/符号，原行为）
@@ -3025,23 +3036,34 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     // 一律不允许进换行分支。此前只看 -dy ≥ 门槛，斜滑/坐标抖动时
                     // 上滑可能同时满足两个条件，表现成上滑也换行。
                     val upIntent = dy >= thr * 0.4f
+                    // v9.36 修「打完字自动换行」：抬手必须有本次 DOWN 记录的起点。
+                    // 打字时按键会连带产生触摸事件，上屏后可能收到一个没有对应 DOWN 的孤立 UP；
+                    // 那时 kbSwipeStartY 还是 -1f，dy = -1 - e.y 是个巨大负值，被当成“长距下滑”
+                    // 于是一上屏就插了个换行。起点无效一律不判定手势。
+                    val startValid = kbSwipeStartX >= 0f && kbSwipeStartY >= 0f
+                    // 距上次物理按键的时间：刚打完字的 400ms 内手还在键盘上移动/抬起，
+                    // 这段时间不做换行判定（上滑发送仍允许，它是用户主动动作）。
+                    val sinceKey = android.os.SystemClock.uptimeMillis() - kbLastKeyAt
+                    val quiet = sinceKey >= 400L
                     // v9.33 诊断：每次无候选抬手都记下距离/阈值/判定输入，装上看日志能直接定位
                     FileLogger.w(
                         TAG,
                         "swipeUpDown: dy=${dy.toInt()} dx=${dx.toInt()} thr=${thr.toInt()} " +
                             "vertical=$vertical wechat=$wechat newlineOk=$canNewline " +
-                            "upIntent=$upIntent invalid=$kbSwipeInvalid",
+                            "upIntent=$upIntent startValid=$startValid sinceKey=$sinceKey " +
+                            "invalid=$kbSwipeInvalid",
                     )
                     when {
-                        !kbSwipeInvalid && vertical && dy >= thr * 1.4f && wechat && hwSwipeSendEnabled ->
+                        startValid && !kbSwipeInvalid && vertical && dy >= thr * 1.4f && wechat &&
+                            hwSwipeSendEnabled ->
                             triggerSwipeSend()
-                        !kbSwipeInvalid && vertical && !upIntent && -dy >= downThreshold && canNewline &&
-                            hwSwipeNewlineEnabled -> {
+                        startValid && quiet && !kbSwipeInvalid && vertical && !upIntent &&
+                            -dy >= downThreshold && canNewline && hwSwipeNewlineEnabled -> {
                             // 下滑换行：直接发回车（不 performEditorAction——那会触发“前往/发送”）
                             sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
                             FileLogger.w(TAG, "swipe newline: pkg=$currentEditorPackage")
                         }
-                        hwSymbolSwipeEnabled && !kbSwipeInvalid && dy > thr * 0.6f &&
+                        startValid && hwSymbolSwipeEnabled && !kbSwipeInvalid && dy > thr * 0.6f &&
                             kotlin.math.abs(dx) < dy * 0.5f -> commitSymbolByColumn(e)
                     }
                     kbSwipeMode = KB_SWIPE_NONE
@@ -3099,7 +3121,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             android.view.MotionEvent.ACTION_UP,
             android.view.MotionEvent.ACTION_POINTER_UP -> {
                 var swipeSelectDone = false
-                if (!kbSwipeInvalid && kbSwipeMode == KB_SWIPE_COMPOSING && hwSwipeSelectEnabled) {
+                // v9.36：同样要求有效起点，避免残留的 -1f 起点被算成巨大位移
+                val startValid = kbSwipeStartX >= 0f && kbSwipeStartY >= 0f
+                if (startValid && !kbSwipeInvalid && kbSwipeMode == KB_SWIPE_COMPOSING && hwSwipeSelectEnabled) {
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
                     val thrY = swipeThresholdFor(e)
