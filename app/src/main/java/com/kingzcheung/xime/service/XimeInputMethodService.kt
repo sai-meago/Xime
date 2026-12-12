@@ -283,6 +283,19 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /** v9.32：当前编辑框所属应用包名（无候选上滑发送只在微信里生效）。 */
     private var currentEditorPackage: String = ""
 
+    // v9.33 双击（进/退光标模式）灵敏度：v9.25 为了修“打不进文本框”把窗口收到 120~300ms、
+    // 容差 130/60px，实际用下来太紧——两次点击稍慢一点就判不出来。这里放宽间隔与容差，
+    // 同时把“刚按过键”的冷却从 400ms 缩短到 250ms（真正防误触主要靠打字冷却）。
+    private val DTAP_MIN_MS = 80L
+    private val DTAP_MAX_MS = 450L
+    private val DTAP_MAX_DX = 190f
+    private val DTAP_MAX_DY = 110f
+
+    /** v9.33：上屏计数。双击只要求“两次点击之间没有上过字”，不再看时间——
+     *  原来用“刚按过键 250ms”做门槛，点键盘时按键事件先到，冷却永远处于生效状态，双击就很难触发。 */
+    @Volatile private var commitSeq = 0L
+    private var kbLastTapCommitSeq = -1L
+
     /**
      * v9.32：数字后一位英文。
      *
@@ -2920,17 +2933,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     // 现在要求：刚按过键 400ms 内的触摸不算双击；双击间隔限 120~300ms；容差收紧。
                     val now = android.os.SystemClock.uptimeMillis()
                     val sinceLastTap = now - kbLastTapAt
-                    val near = kotlin.math.abs(e.x - kbLastTapX) < 130f &&
-                        kotlin.math.abs(e.y - kbLastTapY) < 60f
-                    val typingCooldown = (now - kbLastKeyAt) < 400L
-                    if (hwCursorModeEnabled && !typingCooldown && !kbSwipeInvalid &&
-                        sinceLastTap in 120L..300L && near
+                    val near = kotlin.math.abs(e.x - kbLastTapX) < DTAP_MAX_DX &&
+                        kotlin.math.abs(e.y - kbLastTapY) < DTAP_MAX_DY
+                    // 两次点击之间没上过字 → 才算双击（不再依赖“距上次按键多久”的时间窗）
+                    val noCommitBetween = commitSeq == kbLastTapCommitSeq
+                    val typingCooldown = !noCommitBetween
+                    if (hwCursorModeEnabled && !typingCooldown &&
+                        sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS && near
                     ) {
                         // 三击防重入：双击未消费前第三击不重复触发
                         if (now - kbCursorModeToggledAt > 500L) {
                             hwCursorMode = !hwCursorMode
                             kbCursorModeToggledAt = now
                             kbLastTapAt = 0L
+                            kbLastTapCommitSeq = -1L
                             Toast.makeText(
                                 this,
                                 if (hwCursorMode) "光标模式：左右滑移动光标 · 再双击退出" else "已退出光标模式",
@@ -2946,9 +2962,19 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                         kbSwipeStartY = e.y
                         return true
                     }
+                    // 诊断：间隔落在双击窗口内却没触发，记下是被哪条规则挡掉的
+                    if (hwCursorModeEnabled && kbLastTapAt > 0L && sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS) {
+                        FileLogger.w(
+                            TAG,
+                                "dtap rejected: dt=${sinceLastTap}ms dx=${(e.x - kbLastTapX).toInt()} " +
+                                    "dy=${(e.y - kbLastTapY).toInt()} near=$near " +
+                                    "committed=$typingCooldown",
+                        )
+                    }
                     kbLastTapAt = now
                     kbLastTapX = e.x
                     kbLastTapY = e.y
+                    kbLastTapCommitSeq = commitSeq
                     return true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
@@ -2976,15 +3002,32 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 }
                 android.view.MotionEvent.ACTION_UP,
                 android.view.MotionEvent.ACTION_POINTER_UP -> {
-                    // 符号直滑：非打字态垂直上滑（无横向位移）→ 输出起点键位对应的 Alt 符号。
-                    // 触发即输出一次，重复上滑可连续输出。
+                    // 符号直滑 + v9.33 长距上滑发送 / 长距下滑换行。
+                    // 冲突处理：两者都是“无候选时的上滑”，按滑动距离分级——
+                    //  短促上滑（≥0.6 阈值）→ 飞字（按列输出数字/符号，原行为）
+                    //  长距上滑（≥1.4 阈值）且当前是微信 → 发送
+                    //  长距下滑 → 换行（所有应用）
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
-                    val upThreshold = swipeThresholdFor(e) * 0.6f
-                    if (hwSymbolSwipeEnabled && !kbSwipeInvalid && dy > upThreshold &&
-                        kotlin.math.abs(dx) < dy * 0.5f
-                    ) {
-                        commitSymbolByColumn(e)
+                    val thr = swipeThresholdFor(e)
+                    val vertical = kotlin.math.abs(dx) < kotlin.math.abs(dy) * 0.6f
+                    val wechat = currentEditorPackage == "com.tencent.mm"
+                    // v9.33 诊断：每次无候选抬手都记下距离/阈值/判定输入，装上看日志能直接定位
+                    FileLogger.w(
+                        TAG,
+                        "swipeUpDown: dy=${dy.toInt()} dx=${dx.toInt()} thr=${thr.toInt()} " +
+                            "vertical=$vertical wechat=$wechat invalid=$kbSwipeInvalid",
+                    )
+                    when {
+                        !kbSwipeInvalid && vertical && dy >= thr * 1.4f && wechat ->
+                            triggerSwipeSend()
+                        !kbSwipeInvalid && vertical && -dy >= thr * 1.4f -> {
+                            // 下滑换行：直接发回车（不 performEditorAction——那会触发“前往/发送”）
+                            sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
+                            FileLogger.w(TAG, "swipe newline: pkg=$currentEditorPackage")
+                        }
+                        hwSymbolSwipeEnabled && !kbSwipeInvalid && dy > thr * 0.6f &&
+                            kotlin.math.abs(dx) < dy * 0.5f -> commitSymbolByColumn(e)
                     }
                     kbSwipeMode = KB_SWIPE_NONE
                     kbSwipeStartX = -1f; kbSwipeStartY = -1f; kbLastY = -1f
@@ -3070,20 +3113,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                         if (hwGestureTrailEnabled) {
                             gestureTrail?.showWipe(kbXRatioOf(kbSwipeStartX, e), kbXRatio(e))
                         }
-                    }
-                } else if (kbSwipeMode == KB_SWIPE_NONE && !kbSwipeInvalid &&
-                    e.actionMasked == android.view.MotionEvent.ACTION_UP
-                ) {
-                    // v9.32：无候选时上滑 = 发送（仅微信）；下滑 = 换行（所有应用）
-                    val dyUp = kbSwipeStartY - e.y
-                    val dxUp = e.x - kbSwipeStartX
-                    val thrUp = swipeThresholdFor(e)
-                    if (dyUp > thrUp * 1.2f && kotlin.math.abs(dxUp) < dyUp * 0.6f) {
-                        triggerSwipeSend()
-                    } else if (-dyUp > thrUp * 1.2f && kotlin.math.abs(dxUp) < -dyUp * 0.6f) {
-                        // 下滑换行：直接发回车（不 performEditorAction——那会触发“前往/发送”）
-                        sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
-                        FileLogger.w(TAG, "swipe newline: pkg=$currentEditorPackage")
                     }
                 } else if (kbSwipeMode == KB_SWIPE_UNDO) {
                     if (kbUndoRestored > 0) {
@@ -4188,6 +4217,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 需在主线程调用。
      */
     internal fun commitTextSilently(text: String, isPaste: Boolean = false) {
+        // v9.33：上屏计数——双击判定用“两次点击之间有没有上过字”代替时间冷却
+        if (text.isNotEmpty()) commitSeq++
         // 会话日志：上屏文本（用于把按键序列与其最终结果对齐）
         KeyTapLogger.recordCommit(text, isPaste)
         if (uiState.value.quickSendFormFocused) {
