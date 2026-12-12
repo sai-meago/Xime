@@ -2730,6 +2730,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private var kbUndoRestored = 0
     private var kbLastY = -1f
     private var kbLastSwipeAt = 0L
+    /** v9.36：本次手势的按下时刻与“按键是否参与”标记（键上滑=飞字/数字，纯触摸板滑=发送）。 */
+    private var kbSwipeStartAt = 0L
+    private var kbSwipeKeyDuring = false
+    /** 本次手势是否已进入“发送”档（滑过 1.4 倍阈值后飘一次“发送”字 + 轻震）。 */
+    private var kbSwipeSendArmed = false
     /** 最近一次按键时间（防误触：打字期间的手指位移不算上滑）。 */
     private var kbLastKeyAt = 0L
     /** 飞字开关/灵敏度（输入法弹出时从设置读取）。 */
@@ -2931,6 +2936,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     kbSwipeStartY = e.y
                     kbLastY = e.y
                     kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
+                    // v9.36：记下本次手势的起始时刻，MOVE 里用“之后有没有按键”区分
+                    // 键上滑（飞字/数字）与纯触摸板滑（发送）。
+                    kbSwipeStartAt = android.os.SystemClock.uptimeMillis()
+                    kbSwipeKeyDuring = false
+                    kbSwipeSendArmed = false
                     // v9.28：非打字态手势（拂除/撤回/光标）同样对着当前窗口确认光效层
                     if (hwGestureTrailEnabled) ensureGestureTrail()
                     // v9.25 双击检测修误触（"打不进文本框"元凶）：打字时每次按键也会产生触摸
@@ -2991,6 +3001,32 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     }
                     // 左滑过识别门槛 → 拂除模式（实时删）
                     val dx = e.x - kbSwipeStartX
+                    // v9.36 上滑两档不再只靠“距离感”区分：
+                    //  ① 这次手势期间只要按过键（手指在按键上滑出数字）→ 记 keyDuring，
+                    //     抬手时一律走飞字，绝不判发送；
+                    //  ② 纯触摸板滑动一旦越过发送阈值，立刻飘一个“发送”字并轻震一次，
+                    //     用户滑到这一档就知道松手是发送，不是输数字。
+                    if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
+                        kbSwipeKeyDuring = true
+                    }
+                    if (!kbSwipeSendArmed && !kbSwipeKeyDuring && kbSwipeStartY >= 0f && !kbSwipeInvalid &&
+                        currentEditorPackage == "com.tencent.mm" && hwSwipeSendEnabled
+                    ) {
+                        val dyNow = kbSwipeStartY - e.y
+                        val thrNow = swipeThresholdFor(e)
+                        if (dyNow >= thrNow * 1.4f && kotlin.math.abs(dx) < dyNow * 0.6f) {
+                            kbSwipeSendArmed = true
+                            gestureTrail?.showFlyUp(
+                                "发送",
+                                kbXRatio(e),
+                                26f * resources.displayMetrics.scaledDensity,
+                                0xFF7ED456.toInt(),
+                            )
+                            window?.window?.decorView?.performHapticFeedback(
+                                android.view.HapticFeedbackConstants.CLOCK_TICK
+                            )
+                        }
+                    }
                     if (kbSwipeStartX >= 0f && dx < -swipeIdentifyFor(e) && hwWipeEnabled) {
                         kbSwipeMode = KB_SWIPE_WIPE
                         kbWipeDeleted = 0
@@ -3055,7 +3091,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     )
                     when {
                         startValid && !kbSwipeInvalid && vertical && dy >= thr * 1.4f && wechat &&
-                            hwSwipeSendEnabled ->
+                            hwSwipeSendEnabled && !kbSwipeKeyDuring ->
                             triggerSwipeSend()
                         startValid && quiet && !kbSwipeInvalid && vertical && !upIntent &&
                             -dy >= downThreshold && canNewline && hwSwipeNewlineEnabled -> {
@@ -3096,6 +3132,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 kbSwipeTriggered = false
                 kbSwipeInvalid = (android.os.SystemClock.uptimeMillis() - kbLastKeyAt) < 200L
                 kbSwipeMode = if (composing) KB_SWIPE_COMPOSING else KB_SWIPE_NONE
+                // v9.36：每次按下都重置手势档位状态（两段共用同一套手势状态）
+                kbSwipeStartAt = android.os.SystemClock.uptimeMillis()
+                kbSwipeKeyDuring = false
+                kbSwipeSendArmed = false
                 kbWipeDeleted = 0
                 // v9.28：每次手势按下都对着“当前窗口”重新确认光效层。
                 // 只依赖 isAttachedToWindow 会漏掉“仍挂在已隐藏旧窗口”的情况。
@@ -3106,6 +3146,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 }
             }
             android.view.MotionEvent.ACTION_MOVE -> {
+                // v9.36：手势期间按过键 → 记为“键上滑”（只飞字，不发送）
+                if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
+                    kbSwipeKeyDuring = true
+                }
                 // 拂除模式（非打字态删字）：实时删，每滑过 8% 键宽删 1 字
                 if (kbSwipeMode == KB_SWIPE_WIPE && !kbSwipeInvalid) {
                     wipeDeleteProgress(e)
