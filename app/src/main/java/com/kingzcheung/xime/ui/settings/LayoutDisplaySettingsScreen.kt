@@ -322,7 +322,7 @@ fun LayoutDisplaySettingsContent(
                     )
                     SectionDivider()
                     SettingsToggleItem(
-                        icon = Icons.TwoTone.Send,
+                        icon = Icons.TwoTone.TouchApp,
                         title = "上滑发送（微信）",
                         subtitle = "无候选词时长距上滑＝发送：微信里直接发出；其他应用不响应，短促上滑仍是符号直滑",
                         checked = hwSwipeSendEnabled,
