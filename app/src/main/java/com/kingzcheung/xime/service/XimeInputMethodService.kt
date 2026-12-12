@@ -1815,7 +1815,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                                 selectedTextColor = selectedTextCol,
                                 pinToBottom = SettingsPreferences.isHwCandidateBarPinBottom(this@XimeInputMethodService),
                                 candidateTextSize = SettingsPreferences.getCandidateTextSize(this@XimeInputMethodService),
-                                pageSize = SettingsPreferences.getPageSize(this@XimeInputMethodService).coerceIn(1, 30),
+                                // v9.31：紧凑候选栏对齐原版，一行至少 5 个候选（设置里更大则按设置）
+                                pageSize = SettingsPreferences.getPageSize(this@XimeInputMethodService)
+                                    .coerceAtLeast(5).coerceIn(1, 30),
                                 onCandidateClick = { index -> selectHwCandidate(index) },
                                 onPrevPage = { keyRouter.pageUp() },
                                 onNextPage = { keyRouter.pageDown() },
@@ -3257,13 +3259,26 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val n = candidates.size
         val index = (frac * n).toInt().coerceIn(0, n - 1)
         try {
+            val picked = candidates[index]
             keyRouter.selectCandidate(index)
+            // v9.31：原版确认感是“选中的字往上飞一下”，不再弹 Toast（Toast 会盖住输入框）
+            if (SettingsPreferences.isHwGestureTrailEnabled(this)) {
+                ensureGestureTrail()
+                val labelPx = SettingsPreferences.getCandidateTextSize(this) *
+                    resources.displayMetrics.scaledDensity
+                gestureTrail?.showFlyUp(
+                    text = picked,
+                    xRatio = (index + 0.5f) / n,
+                    textSizePx = labelPx,
+                    // 首选候选是绿色，飞出去的字跟它同色
+                    color = if (index == 0) 0xFF7ED456.toInt() else 0xFFFFFFFF.toInt(),
+                )
+            }
             FileLogger.w(
                 TAG,
                 "swipe: x=${e.x} xMin=$xMin xSpan=$xSpan frac=$frac n=$n -> index=$index " +
-                    "commit=${candidates[index]} sens=$hwSwipeSensitivity"
+                    "commit=$picked sens=$hwSwipeSensitivity"
             )
-            Toast.makeText(this, "上滑选字：${candidates[index]}", Toast.LENGTH_SHORT).show()
             return true
         } catch (ex: Exception) {
             FileLogger.w(TAG, "swipe commit failed: ${ex.message}")

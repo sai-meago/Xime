@@ -3,12 +3,14 @@ package com.kingzcheung.xime.service
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 
@@ -45,6 +47,28 @@ class GestureTrailView(context: Context) : View(context) {
     private var fadeAnim: ValueAnimator? = null
     /** 底部系统导航栏高度（px）。光效不能画到导航栏底下，否则在最底部看不见。 */
     private var bottomInsetPx = 0f
+
+    // ===== 上飞字（原版观感：选中的字从候选格往上飘一下再消失） =====
+    private var flyText = ""
+    /** 上飞起点的横向比例（候选格中心）。 */
+    private var flyXRatio = 0.5f
+    /** 上飞起点基线 Y（px）；<=0 时按视图高度自算。 */
+    private var flyStartY = -1f
+    /** 上飞位移（px）。 */
+    private var flyRise = 0f
+    /** 上飞字号（px）。 */
+    private var flySize = 0f
+    /** 上飞字颜色（首选候选为绿色）。 */
+    private var flyColor = Color.WHITE
+    /** 上飞进度 0..1。 */
+    private var flyT = 0f
+    private var flyAnim: ValueAnimator? = null
+    private val flyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+        setShadowLayer(dp(3f), 0f, dp(1f), 0x88000000.toInt())
+    }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
@@ -115,12 +139,49 @@ class GestureTrailView(context: Context) : View(context) {
         }
     }
 
+    /**
+     * v9.31：上飞字——选中候选从候选格位置向上飘出一小段后淡出。
+     *
+     * 黑莓原版选字后没有光柱/光带，只有这个“字往上飞一下”的确认感；
+     * 这里只画字形本身（白字 + 软阴影保证浅底也看得清），
+     * 不改候选栏内容，避免与调用方的上屏时序打架。
+     */
+    fun showFlyUp(text: String, xRatio: Float, textSizePx: Float, color: Int = 0xFFFFFFFF.toInt(), startY: Float = -1f) {
+        if (text.isBlank()) return
+        flyText = text
+        flyColor = color
+        flyXRatio = xRatio.coerceIn(0f, 1f)
+        flyStartY = startY
+        flySize = (if (textSizePx > 0f) textSizePx else dp(22f))
+        // 一般飘一个字高多一点；字号大时别飞太远
+        flyRise = (flySize * 1.7f).coerceIn(dp(28f), dp(96f))
+        flyT = 0f
+        flyAnim?.cancel()
+        flyAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 240L
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener {
+                flyT = it.animatedValue as Float
+                invalidate()
+                if (flyT >= 0.999f) {
+                    flyText = ""
+                    flyAnim = null
+                }
+            }
+            start()
+        }
+    }
+
     /** 立即清空（切换输入法/隐藏键盘时）。 */
     fun resetNow() {
         fadeAnim?.cancel()
         fadeAnim = null
         fadeAlpha = 0f
         mode = Mode.NONE
+        flyAnim?.cancel()
+        flyAnim = null
+        flyText = ""
+        flyT = 0f
         invalidate()
     }
 
@@ -134,71 +195,50 @@ class GestureTrailView(context: Context) : View(context) {
     // ===== 绘制 =====
 
     override fun onDraw(canvas: Canvas) {
-        if (mode == Mode.NONE || fadeAlpha <= 0f) return
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        when (mode) {
-            Mode.SELECT -> drawSelect(canvas, w, h)
-            Mode.WIPE -> drawTrail(canvas, w, h, 0xFFFF7D7D.toInt())
-            Mode.UNDO -> drawTrail(canvas, w, h, 0xFF7DD9A0.toInt())
-            Mode.CURSOR -> drawCursor(canvas, w, h)
-            Mode.NONE -> Unit
+        if (mode != Mode.NONE && fadeAlpha > 0f) {
+            when (mode) {
+                Mode.SELECT -> drawSelect(canvas, w, h)
+                Mode.WIPE -> drawTrail(canvas, w, h, 0xFFFF7D7D.toInt())
+                Mode.UNDO -> drawTrail(canvas, w, h, 0xFF7DD9A0.toInt())
+                Mode.CURSOR -> drawCursor(canvas, w, h)
+                Mode.NONE -> Unit
+            }
         }
+        drawFlyUp(canvas, w, h)
     }
 
-    /** 上滑选字：候选列柔光 + 竖直光柱 + 顶部光晕。 */
+    /** 上飞字：抬手时把选中的那个字往上飘 1.7 个字高，末段淡出。 */
+    private fun drawFlyUp(canvas: Canvas, w: Float, h: Float) {
+        if (flyText.isEmpty() || flyT >= 1f) return
+        val e = 1f - (1f - flyT) * (1f - flyT)
+        // 默认起点：候选卡文字所在的那一行（紧凑模式下容器是整屏，这里按贴底 + 导航栏留白算）
+        val baseY = if (flyStartY > 0f) flyStartY else h - bottomInsetPx - dp(16f)
+        val y = baseY - flyRise * e
+        // 原版观感：上飞全程一路变淡（不是前段实色、后段才淡）
+        val alpha = (1f - flyT).coerceIn(0f, 1f)
+        flyPaint.textSize = flySize * (1f - 0.08f * e)
+        flyPaint.color = flyColor
+        flyPaint.alpha = (255 * alpha).toInt().coerceIn(0, 255)
+        canvas.drawText(flyText, w * flyXRatio, y, flyPaint)
+        flyPaint.alpha = 255
+    }
+
+    /**
+     * 上滑选字拖动中的反馈：原版没有光柱，只有选中候选格的一点高亮；
+     * 这里只铺一层很淡的白底块标出“松手就选这一格”，真正的确认感交给上飞字。
+     */
     private fun drawSelect(canvas: Canvas, w: Float, h: Float) {
         val cx = w * xRatio
-        val bottom = (h - bottomInsetPx - dp(12f)).coerceAtLeast(dp(24f))
-        val barH = dp(96f)
-        val colW = dp(76f)
-        val beamMax = dp(150f)
-        val beamH = beamMax * (0.25f + 0.75f * progress)
-        val beamTop = (bottom - beamH).coerceAtLeast(dp(8f))
-
-        // 1) 候选列柔光（蓝色，浅色候选栏上也看得见）
-        paint.shader = RadialGradient(
-            cx, bottom, colW * 1.05f,
-            intArrayOf(a(0x66, 0x6EC6FF), a(0x00, 0x6EC6FF)),
-            null, Shader.TileMode.CLAMP
-        )
-        rect.set(cx - colW / 2f, bottom - barH, cx + colW / 2f, bottom)
-        canvas.drawRect(rect, paint)
-
-        // 1.5) 候选栏顶边高光条，强化“选中这一列”的反馈
-        paint.shader = LinearGradient(
-            cx - colW / 2f, 0f, cx + colW / 2f, 0f,
-            intArrayOf(a(0x00, 0x8FD8FF), a(0xCC, 0x8FD8FF), a(0x00, 0x8FD8FF)),
-            null, Shader.TileMode.CLAMP
-        )
-        rect.set(cx - colW / 2f, bottom - barH + dp(2f), cx + colW / 2f, bottom - barH + dp(7f))
-        canvas.drawRoundRect(rect, dp(3f), dp(3f), paint)
-
-        // 2) 竖直柔光柱（蓝晕 + 白芯，避免白底上看不见）
-        paint.shader = LinearGradient(
-            cx, bottom, cx, beamTop,
-            intArrayOf(a(0xC8, 0x8FD8FF), a(0x00, 0x8FD8FF)),
-            null, Shader.TileMode.CLAMP
-        )
-        rect.set(cx - dp(14f), beamTop, cx + dp(14f), bottom)
-        canvas.drawRoundRect(rect, dp(10f), dp(10f), paint)
-        paint.shader = LinearGradient(
-            cx, bottom, cx, beamTop,
-            intArrayOf(a(0xE6, 0xFFFFFF), a(0x00, 0xFFFFFF)),
-            null, Shader.TileMode.CLAMP
-        )
-        rect.set(cx - dp(5f), beamTop, cx + dp(5f), bottom)
-        canvas.drawRoundRect(rect, dp(4f), dp(4f), paint)
-
-        // 3) 顶部光晕
-        paint.shader = RadialGradient(
-            cx, beamTop, dp(52f),
-            intArrayOf(a(0x99, 0xB6E6FF), a(0x00, 0xB6E6FF)),
-            null, Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, beamTop, dp(52f), paint)
+        val bottom = (h - bottomInsetPx - dp(4f)).coerceAtLeast(dp(20f))
+        val colW = dp(72f)
         paint.shader = null
+        paint.color = a(0x1C, 0xFFFFFF)
+        rect.set(cx - colW / 2f, bottom - dp(84f), cx + colW / 2f, bottom)
+        canvas.drawRoundRect(rect, dp(8f), dp(8f), paint)
+        paint.color = 0
     }
 
     /** 拂除/撤销：白芯细光带 + 淡色柔晕 + 手指光点。 */

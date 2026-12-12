@@ -47,6 +47,9 @@ import kotlin.math.roundToInt
 
 private const val ESTIMATED_CARD_HEIGHT_DP = 180
 
+/** 首选候选的文字色（对齐黑莓原版：首个候选标绿）。 */
+private val FirstCandidateGreen = Color(0xFF7ED456)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HardwareKeyboardCandidateBar(
@@ -233,9 +236,10 @@ fun HardwareKeyboardCandidateBar(
                     // v9.19：候选按页等宽均分（每列居中），与键盘上滑选字的水平区域一一对应：
                     // 左列=第1个候选、中列=中间、右列=最后一个。量多时列变窄但仍单行。
                     val shown = candidates.take(pageSize.coerceIn(1, 30))
+                    // v9.31 对齐黑莓原版：候选均分 + 格间细竖线，首选候选标绿
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         shown.forEachIndexed { index, candidate ->
@@ -258,7 +262,11 @@ fun HardwareKeyboardCandidateBar(
                                         Text(
                                             text = "$labelText $candidate",
                                             fontSize = candidateTextSize.sp,
-                                            color = if (isActive) selectedTextColor else candidateTextColor,
+                                            color = when {
+                                                index == 0 -> FirstCandidateGreen
+                                                isActive -> selectedTextColor
+                                                else -> candidateTextColor
+                                            },
                                             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -278,6 +286,15 @@ fun HardwareKeyboardCandidateBar(
                                         }
                                     }
                                 }
+                            }
+                            // 候选之间的细竖线（原版样式）：上下各留一小段，不顶到边
+                            if (index != shown.lastIndex) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height((candidateTextSize + 16).dp)
+                                        .background(candidateTextColor.copy(alpha = 0.22f))
+                                )
                             }
                         }
                     }
