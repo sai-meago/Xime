@@ -2739,6 +2739,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private var hwWipeEnabled = true
     private var hwUndoSwipeEnabled = true
     private var hwCursorModeEnabled = true
+    /** v9.34：无候选时长距上滑发送（微信）/ 下滑换行（多行输入框）。 */
+    private var hwSwipeSendEnabled = true
+    private var hwSwipeNewlineEnabled = true
     private var hwSymbolSwipeEnabled = true
     private var hwGestureTrailEnabled = true
     /** v9.22：手势透明光效层（挂在 inputArea 顶层，底部对齐）。 */
@@ -2808,6 +2811,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         hwWipeEnabled = SettingsPreferences.isHwWipeDeleteEnabled(this)
         hwUndoSwipeEnabled = SettingsPreferences.isHwUndoSwipeEnabled(this)
         hwCursorModeEnabled = SettingsPreferences.isHwCursorModeEnabled(this)
+        hwSwipeSendEnabled = SettingsPreferences.isHwSwipeSendEnabled(this)
+        hwSwipeNewlineEnabled = SettingsPreferences.isHwSwipeNewlineEnabled(this)
         hwSymbolSwipeEnabled = SettingsPreferences.isHwSymbolSwipeEnabled(this)
         hwGestureTrailEnabled = SettingsPreferences.isHwGestureTrailEnabled(this)
         ensureGestureTrail()
@@ -3012,16 +3017,21 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     val thr = swipeThresholdFor(e)
                     val vertical = kotlin.math.abs(dx) < kotlin.math.abs(dy) * 0.6f
                     val wechat = currentEditorPackage == "com.tencent.mm"
+                    // v9.34 下滑换行门槛抬高到 2.2 倍阈值，且只对“能换行”的多行输入框生效：
+                    // 单行输入框（微信聊天框等）里回车等于发送，随便一划就发出去，属误触。
+                    val downThreshold = thr * 2.2f
+                    val canNewline = supportsNewlineEditor()
                     // v9.33 诊断：每次无候选抬手都记下距离/阈值/判定输入，装上看日志能直接定位
                     FileLogger.w(
                         TAG,
                         "swipeUpDown: dy=${dy.toInt()} dx=${dx.toInt()} thr=${thr.toInt()} " +
-                            "vertical=$vertical wechat=$wechat invalid=$kbSwipeInvalid",
+                            "vertical=$vertical wechat=$wechat newlineOk=$canNewline invalid=$kbSwipeInvalid",
                     )
                     when {
-                        !kbSwipeInvalid && vertical && dy >= thr * 1.4f && wechat ->
+                        !kbSwipeInvalid && vertical && dy >= thr * 1.4f && wechat && hwSwipeSendEnabled ->
                             triggerSwipeSend()
-                        !kbSwipeInvalid && vertical && -dy >= thr * 1.4f -> {
+                        !kbSwipeInvalid && vertical && -dy >= downThreshold && canNewline &&
+                            hwSwipeNewlineEnabled -> {
                             // 下滑换行：直接发回车（不 performEditorAction——那会触发“前往/发送”）
                             sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
                             FileLogger.w(TAG, "swipe newline: pkg=$currentEditorPackage")
@@ -3351,6 +3361,18 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             FileLogger.w(TAG, "swipe commit failed: ${ex.message}")
             return false
         }
+    }
+
+    /**
+     * v9.34：当前输入框能否“换行”。多行输入框或声明了 NO_ENTER_ACTION 的输入框才允许
+     * 下滑换行；单行输入框（微信/短信聊天框）回车就是发送，不能拿来当换行用。
+     */
+    private fun supportsNewlineEditor(): Boolean {
+        val info = currentInputEditorInfo ?: return false
+        val inputType = info.inputType
+        val multiline = (inputType and android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        val noEnterAction = (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        return multiline || noEnterAction
     }
 
     /** onUpdateSelection 重入闸门（见 SelectionUpdateGate）。 */

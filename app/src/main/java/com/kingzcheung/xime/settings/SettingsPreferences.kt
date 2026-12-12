@@ -152,6 +152,10 @@ object SettingsPreferences {
     private const val KEY_HW_GESTURE_TRAIL_ENABLED = "hw_gesture_trail_enabled"
     /** 回车选词：组合态回车=上屏首选候选（与空格一致），关=保持上屏原始编码。 */
     private const val KEY_HW_ENTER_SELECT_WORD = "hw_enter_select_word"
+    /** v9.34：无候选时长距上滑发送（仅微信），默认开。 */
+    private const val KEY_HW_SWIPE_SEND_ENABLED = "hw_swipe_send_enabled"
+    /** v9.34：无候选时长距下滑换行（仅多行输入框），默认开。 */
+    private const val KEY_HW_SWIPE_NEWLINE_ENABLED = "hw_swipe_newline_enabled"
 
     /** 非打字态左滑拂除删字，默认开。 */
     fun isHwWipeDeleteEnabled(context: Context): Boolean =
@@ -188,6 +192,22 @@ object SettingsPreferences {
     /** 手势光效（底部透明光带动画），默认开。 */
     fun isHwGestureTrailEnabled(context: Context): Boolean =
         getPrefs(context).getBoolean(KEY_HW_GESTURE_TRAIL_ENABLED, true)
+
+    /** v9.34：无候选时长距上滑 = 发送（微信），默认开。 */
+    fun isHwSwipeSendEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_SWIPE_SEND_ENABLED, true)
+
+    fun setHwSwipeSendEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_SWIPE_SEND_ENABLED, enabled).apply()
+    }
+
+    /** v9.34：无候选时长距下滑 = 换行（只对多行输入框），默认开。 */
+    fun isHwSwipeNewlineEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_SWIPE_NEWLINE_ENABLED, true)
+
+    fun setHwSwipeNewlineEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_SWIPE_NEWLINE_ENABLED, enabled).apply()
+    }
 
     fun setHwGestureTrailEnabled(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_HW_GESTURE_TRAIL_ENABLED, enabled).apply()

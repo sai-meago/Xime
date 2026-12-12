@@ -101,6 +101,13 @@ fun LayoutDisplaySettingsContent(
     var hwSymbolSwipeEnabled by remember {
         mutableStateOf(SettingsPreferences.isHwSymbolSwipeEnabled(context))
     }
+    // v9.34：无候选时长距上滑发送 / 下滑换行
+    var hwSwipeSendEnabled by remember {
+        mutableStateOf(SettingsPreferences.isHwSwipeSendEnabled(context))
+    }
+    var hwSwipeNewlineEnabled by remember {
+        mutableStateOf(SettingsPreferences.isHwSwipeNewlineEnabled(context))
+    }
     var hwGestureTrailEnabled by remember {
         mutableStateOf(SettingsPreferences.isHwGestureTrailEnabled(context))
     }
@@ -311,6 +318,28 @@ fun LayoutDisplaySettingsContent(
                         onCheckedChange = { enabled ->
                             hwSymbolSwipeEnabled = enabled
                             SettingsPreferences.setHwSymbolSwipeEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.Send,
+                        title = "上滑发送（微信）",
+                        subtitle = "无候选词时长距上滑＝发送：微信里直接发出；其他应用不响应，短促上滑仍是符号直滑",
+                        checked = hwSwipeSendEnabled,
+                        onCheckedChange = { enabled ->
+                            hwSwipeSendEnabled = enabled
+                            SettingsPreferences.setHwSwipeSendEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.AutoMirrored.TwoTone.KeyboardReturn,
+                        title = "下滑换行",
+                        subtitle = "无候选词时长距下滑＝换行；只对多行输入框生效（聊天框不回换行，避免误发消息）",
+                        checked = hwSwipeNewlineEnabled,
+                        onCheckedChange = { enabled ->
+                            hwSwipeNewlineEnabled = enabled
+                            SettingsPreferences.setHwSwipeNewlineEnabled(context, enabled)
                         }
                     )
                     SectionDivider()
