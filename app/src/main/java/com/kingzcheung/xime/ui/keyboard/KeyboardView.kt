@@ -1575,6 +1575,16 @@ fun KeyboardView(
                         bottomPaddingDp = state.keyboardBottomPaddingDp,
                         modifier = Modifier.fillMaxWidth().fillMaxHeight(),
                         onHapticFeedback = onHapticFeedback,
+                        // v9.35 百度式底部三键：空格/删除/发送。
+                        // 空格与物理空格一致；发送与物理回车一致（微信里发送、多行框换行）。
+                        onSpace = {
+                            onHapticFeedback?.invoke()
+                            callbacks.onCommitText?.invoke(" ")
+                        },
+                        onEnter = {
+                            onHapticFeedback?.invoke()
+                            callbacks.onKeyPress("enter", false)
+                        },
                     )
                     is OverlayRoute.SplitWords -> SplitWordsView(
                         text = p.route.text,

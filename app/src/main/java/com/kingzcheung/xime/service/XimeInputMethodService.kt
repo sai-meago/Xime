@@ -3021,16 +3021,21 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     // 单行输入框（微信聊天框等）里回车等于发送，随便一划就发出去，属误触。
                     val downThreshold = thr * 2.2f
                     val canNewline = supportsNewlineEditor()
+                    // v9.35 修“上滑也换行”：只要有明显的向上位移（dy ≥ 0.4 阈值），
+                    // 一律不允许进换行分支。此前只看 -dy ≥ 门槛，斜滑/坐标抖动时
+                    // 上滑可能同时满足两个条件，表现成上滑也换行。
+                    val upIntent = dy >= thr * 0.4f
                     // v9.33 诊断：每次无候选抬手都记下距离/阈值/判定输入，装上看日志能直接定位
                     FileLogger.w(
                         TAG,
                         "swipeUpDown: dy=${dy.toInt()} dx=${dx.toInt()} thr=${thr.toInt()} " +
-                            "vertical=$vertical wechat=$wechat newlineOk=$canNewline invalid=$kbSwipeInvalid",
+                            "vertical=$vertical wechat=$wechat newlineOk=$canNewline " +
+                            "upIntent=$upIntent invalid=$kbSwipeInvalid",
                     )
                     when {
                         !kbSwipeInvalid && vertical && dy >= thr * 1.4f && wechat && hwSwipeSendEnabled ->
                             triggerSwipeSend()
-                        !kbSwipeInvalid && vertical && -dy >= downThreshold && canNewline &&
+                        !kbSwipeInvalid && vertical && !upIntent && -dy >= downThreshold && canNewline &&
                             hwSwipeNewlineEnabled -> {
                             // 下滑换行：直接发回车（不 performEditorAction——那会触发“前往/发送”）
                             sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
@@ -3381,8 +3386,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     /**
      * v9.32：无候选时上滑 = 发送（仅微信）。
      *
-     * 微信聊天输入框的 imeOptions 一般是 IME_ACTION_SEND，等价于点右侧“发送”；
-     * 个别会话/多行输入框不是 SEND，就退回发回车（微信开启“回车发送”时同样能发）。
+     * v9.35 修“上滑也换行”：微信聊天输入框是多行输入框，回车在微信里等于**换行**而不是发送。
+     * 原来 action 不是 SEND 时 fallback 发回车，多行框里就插了一个换行，看起来就是“上滑也换行”。
+     * 现在一律走 performEditorAction(SEND)，永不发回车；微信不认就什么都不做，绝不误插换行。
      * 其他应用一律不动，避免误发短信/邮件。
      */
     private fun triggerSwipeSend(): Boolean {
@@ -3390,12 +3396,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val ic = currentInputConnection ?: return false
         val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: 0
         return try {
-            if (action == EditorInfo.IME_ACTION_SEND) {
-                ic.performEditorAction(EditorInfo.IME_ACTION_SEND)
-            } else {
-                sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
-            }
-            FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action")
+            ic.performEditorAction(EditorInfo.IME_ACTION_SEND)
+            FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action via=editorAction")
             true
         } catch (ex: Exception) {
             FileLogger.w(TAG, "swipe send failed: ${ex.message}")
