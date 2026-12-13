@@ -95,9 +95,6 @@ fun LayoutDisplaySettingsContent(
     var hwUndoSwipeEnabled by remember {
         mutableStateOf(SettingsPreferences.isHwUndoSwipeEnabled(context))
     }
-    var hwCursorModeEnabled by remember {
-        mutableStateOf(SettingsPreferences.isHwCursorModeEnabled(context))
-    }
     var hwSymbolSwipeEnabled by remember {
         mutableStateOf(SettingsPreferences.isHwSymbolSwipeEnabled(context))
     }
@@ -300,20 +297,9 @@ fun LayoutDisplaySettingsContent(
                     )
                     SectionDivider()
                     SettingsToggleItem(
-                        icon = Icons.TwoTone.TouchApp,
-                        title = "双击进入光标模式",
-                        subtitle = "双击键盘后左右滑动移动光标，再双击退出；开始打字自动退出",
-                        checked = hwCursorModeEnabled,
-                        onCheckedChange = { enabled ->
-                            hwCursorModeEnabled = enabled
-                            SettingsPreferences.setHwCursorModeEnabled(context, enabled)
-                        }
-                    )
-                    SectionDivider()
-                    SettingsToggleItem(
                         icon = Icons.TwoTone.Numbers,
-                        title = "符号直滑",
-                        subtitle = "非打字时在键盘上垂直上滑，按滑动起点所在列输出数字 1-0",
+                        title = "双击选数字",
+                        subtitle = "非打字时快速双击键盘某列 = 上屏该列数字（Q 行 0-9），打字时自动防误触",
                         checked = hwSymbolSwipeEnabled,
                         onCheckedChange = { enabled ->
                             hwSymbolSwipeEnabled = enabled
@@ -323,8 +309,8 @@ fun LayoutDisplaySettingsContent(
                     SectionDivider()
                     SettingsToggleItem(
                         icon = Icons.TwoTone.TouchApp,
-                        title = "上滑发送（微信）",
-                        subtitle = "无候选词时长距上滑＝发送：微信里直接发出；其他应用不响应，短促上滑仍是符号直滑",
+                        title = "长上滑发送（微信）",
+                        subtitle = "无候选词时长距上滑＝发送（滑到发送档先飘绿字提示）；数字已改走双击，不再冲突",
                         checked = hwSwipeSendEnabled,
                         onCheckedChange = { enabled ->
                             hwSwipeSendEnabled = enabled

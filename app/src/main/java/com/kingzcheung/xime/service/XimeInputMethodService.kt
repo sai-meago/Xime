@@ -2953,32 +2953,28 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     // 两次点击之间没上过字 → 才算双击（不再依赖“距上次按键多久”的时间窗）
                     val noCommitBetween = commitSeq == kbLastTapCommitSeq
                     val typingCooldown = !noCommitBetween
-                    if (hwCursorModeEnabled && !typingCooldown &&
+                    // v9.37 双击选符号：双击某列 → 上屏该列对应的数字/符号（与原上滑数字
+                    // 同一套 Alt 层映射，Q 行 0-9）；双击不再进光标模式（该功能已取消）。
+                    // 仍保留“两次点击之间没上过字”闸门：打字时相邻两键快速连点不算双击。
+                    // 受「双击选数字」开关（原符号直滑开关）控制。
+                    if (hwSymbolSwipeEnabled && !typingCooldown &&
                         sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS && near
                     ) {
-                        // 三击防重入：双击未消费前第三击不重复触发
-                        if (now - kbCursorModeToggledAt > 500L) {
-                            hwCursorMode = !hwCursorMode
-                            kbCursorModeToggledAt = now
-                            kbLastTapAt = 0L
-                            kbLastTapCommitSeq = -1L
-                            Toast.makeText(
-                                this,
-                                if (hwCursorMode) "光标模式：左右滑移动光标 · 再双击退出" else "已退出光标模式",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            FileLogger.w(TAG, "gesture: cursor mode ${if (hwCursorMode) "ON" else "OFF"}")
-                            if (hwCursorMode && hwGestureTrailEnabled) gestureTrail?.showCursor(kbXRatio(e))
-                            else gestureTrail?.fadeOut()
-                        }
-                        // v9.25：进入/退出光标模式后重新记滑动起点。此前置 -1 会让后续
-                        // 滑动被算成巨大位移，每帧狂发 DPAD 左右键，光标乱跳、宿主失焦。
+                        commitKeyAltAt(e)
+                        kbLastTapAt = 0L
+                        kbLastTapCommitSeq = -1L
+                        FileLogger.w(
+                            TAG,
+                            "dtap symbol: x=${e.x.toInt()} y=${e.y.toInt()} " +
+                                "dt=${sinceLastTap}ms dx=${(e.x - kbLastTapX).toInt()} dy=${(e.y - kbLastTapY).toInt()}",
+                        )
+                        // 双击消费掉本次触摸，不进入手势流程
                         kbSwipeStartX = e.x
                         kbSwipeStartY = e.y
                         return true
                     }
                     // 诊断：间隔落在双击窗口内却没触发，记下是被哪条规则挡掉的
-                    if (hwCursorModeEnabled && kbLastTapAt > 0L && sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS) {
+                    if (kbLastTapAt > 0L && sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS) {
                         FileLogger.w(
                             TAG,
                                 "dtap rejected: dt=${sinceLastTap}ms dx=${(e.x - kbLastTapX).toInt()} " +
@@ -3001,11 +2997,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     }
                     // 左滑过识别门槛 → 拂除模式（实时删）
                     val dx = e.x - kbSwipeStartX
-                    // v9.36 上滑两档不再只靠“距离感”区分：
-                    //  ① 这次手势期间只要按过键（手指在按键上滑出数字）→ 记 keyDuring，
-                    //     抬手时一律走飞字，绝不判发送；
-                    //  ② 纯触摸板滑动一旦越过发送阈值，立刻飘一个“发送”字并轻震一次，
-                    //     用户滑到这一档就知道松手是发送，不是输数字。
+                    // v9.37：上滑不再按距离分档（短滑数字/长滑发送模糊带彻底取消）——
+                    // ① 双击某列 = 该列数字/符号（见上面的双击分支）
+                    // ② 长上滑（≥1.4 阈值）= 发送（保持 v9.36 逻辑，微距离要求不变，
+                    //    但现在只作为“长距离上滑”触发，与数字（改双击）彻底分开）
+                    // ③ 下滑换行逻辑不变
+                    // ④ 双击光标模式取消，hwCursorMode 永远为 false
                     if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
                         kbSwipeKeyDuring = true
                     }
@@ -3054,11 +3051,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     return true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
-                    // 符号直滑 + v9.33 长距上滑发送 / 长距下滑换行。
-                    // 冲突处理：两者都是“无候选时的上滑”，按滑动距离分级——
-                    //  短促上滑（≥0.6 阈值）→ 飞字（按列输出数字/符号，原行为）
-                    //  长距上滑（≥1.4 阈值）且当前是微信 → 发送
-                    //  长距下滑 → 换行（所有应用）
+                    // v9.37 手势终版（无候选状态）：
+                    //  双击某列（同一位置 80~450ms 内两击）→ 上屏该列数字/符号
+                    //  长上滑（≥1.4 阈值，仅微信）→ 发送（MOVE 时已飘“发送”+轻震提示）
+                    //  短上滑出数字的旧行为已删除（改双击），避免与发送混淆
+                    //  下滑（≥2.2 阈值，仅多行框）→ 换行
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
                     val thr = swipeThresholdFor(e)
@@ -3099,8 +3096,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                             sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
                             FileLogger.w(TAG, "swipe newline: pkg=$currentEditorPackage")
                         }
-                        startValid && hwSymbolSwipeEnabled && !kbSwipeInvalid && dy > thr * 0.6f &&
-                            kotlin.math.abs(dx) < dy * 0.5f -> commitSymbolByColumn(e)
                     }
                     kbSwipeMode = KB_SWIPE_NONE
                     kbSwipeStartX = -1f; kbSwipeStartY = -1f; kbLastY = -1f
@@ -3275,27 +3270,122 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     /**
-     * v9.21 符号直滑：按起点 X 区段算出按键列，输出该键 Alt 层符号。
-     * Key2 键盘 4 行 10 列；用起点（DOWN）位置判断列；行不区分（同列不同行的键
-     * Alt 符号不同，但主要用第一二行，取常用：第一行的数字符号集）。
+     * v9.37 双击取键位字符：按 Key2 键帽实拍表（内置）定位到具体键，取该键 Alt 层字符。
+     *
+     * 为什么不用 xime.yaml 的 swipe_up：那套是 9900/Classic 风格（q=1…p=0），
+     * 与 Key2 键帽印的 # 1 2 3 ( ) _ - + @ 完全不同，直接用会打错字符。
+     *
+     * 中文态上中文标点，英文态上键帽原字符（见 [altForCurrentMode]）。
+     * 功能键（alt/删除/$/回车/shift/sym/空格/空白键）格内无字符，双击不动作。
      */
-    private fun commitSymbolByColumn(e: android.view.MotionEvent) {
+    private fun commitKeyAltAt(e: android.view.MotionEvent) {
         val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
+        val yRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_Y)
         val xMin = xRange?.min ?: 0f
         val xSpan = xRange?.let { it.max - it.min }?.takeIf { it > 1f }
             ?: resources.displayMetrics.widthPixels.toFloat()
-        val col = ((kbSwipeStartX - xMin) / xSpan * 10).toInt().coerceIn(0, 9)
-        // Key2 一行 10 键的 Alt 符号（Q行: 0-9；A行: @#&*()-'" 等；取 Q 行数字符号最常用）
-        // v9.26：数字从 0 起，Q 列=0 … P 列=9（原为 1-0）
-        val altSyms = arrayOf("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
-        val sym = altSyms[col]
+        val yMin = yRange?.min ?: 0f
+        val ySpan = yRange?.let { it.max - it.min }?.takeIf { it > 1f }
+            ?: resources.displayMetrics.heightPixels.toFloat()
+        val xr = ((e.x - xMin) / xSpan).coerceIn(0f, 0.9999f)
+        val yr = ((e.y - yMin) / ySpan).coerceIn(0f, 0.9999f)
+        val rows = key2AltRows
+        val rowIdx = (yr * rows.size).toInt().coerceIn(0, rows.size - 1)
+        val row = rows[rowIdx]
+        val totalW = row.sumOf { it.third.toDouble() }.toFloat().takeIf { it > 0f } ?: return
+        val local = xr * totalW
+        var acc = 0f
+        var hit: Triple<String, String, Float>? = null
+        for (cell in row) {
+            if (local < acc + cell.third) {
+                hit = cell
+                break
+            }
+            acc += cell.third
+        }
+        val keyId = hit?.first ?: return
+        val rawAlt = hit!!.second
+        FileLogger.w(
+            TAG,
+            "dtap key: row=$rowIdx key=$keyId yr=${"%.2f".format(yr)} xr=${"%.2f".format(xr)} " +
+                "raw=$rawAlt ascii=${uiState.value.isAsciiMode}",
+        )
+        if (rawAlt.isEmpty()) return
+        val text = altForCurrentMode(rawAlt)
         try {
-            currentInputConnection?.commitText(sym, 1)
-            FileLogger.w(TAG, "symbolSwipe: col=$col start=${kbSwipeStartX.toInt()} -> '$sym'")
+            currentInputConnection?.commitText(text, 1)
+            // 飘字反馈：确认这次双击上的是哪个字符
+            gestureTrail?.showFlyUp(
+                text,
+                kbXRatio(e),
+                26f * resources.displayMetrics.scaledDensity,
+                0xFF7ED456.toInt(),
+            )
         } catch (ex: Exception) {
-            FileLogger.w(TAG, "symbolSwipe failed: ${ex.message}")
+            FileLogger.w(TAG, "dtap key commit failed: ${ex.message}")
         }
     }
+
+    /**
+     * Key2 键帽 Alt 层实拍表（每行：键 id、英文 Alt 字符、占宽格数）。
+     * 行 1~3 各 10 格满宽（含删除/alt/$/回车等功能键占格），底排 7 键按实宽铺满。
+     */
+    private val key2AltRows: List<List<Triple<String, String, Float>>> = listOf(
+        listOf(
+            Triple("q", "#", 1f), Triple("w", "1", 1f), Triple("e", "2", 1f), Triple("r", "3", 1f),
+            Triple("t", "(", 1f), Triple("y", ")", 1f), Triple("u", "_", 1f), Triple("i", "-", 1f),
+            Triple("o", "+", 1f), Triple("p", "@", 1f),
+        ),
+        listOf(
+            Triple("a", "*", 1f), Triple("s", "4", 1f), Triple("d", "5", 1f), Triple("f", "6", 1f),
+            Triple("g", "/", 1f), Triple("h", ":", 1f), Triple("j", ";", 1f), Triple("k", "'", 1f),
+            Triple("l", "\"", 1f), Triple("delete", "", 1f),
+        ),
+        listOf(
+            Triple("alt", "", 1f), Triple("z", "7", 1f), Triple("x", "8", 1f), Triple("c", "9", 1f),
+            Triple("v", "?", 1f), Triple("b", "!", 1f), Triple("n", ",", 1f), Triple("m", ".", 1f),
+            Triple("dollar", "", 1f), Triple("enter", "", 1f),
+        ),
+        listOf(
+            Triple("blank", "", 1f), Triple("shift", "", 1f), Triple("zero", "0", 1f),
+            Triple("space", "", 2.5f), Triple("sym", "", 1f), Triple("grid", "", 1f),
+            Triple("blank2", "", 1f),
+        ),
+    )
+
+    /**
+     * 按当前输入法状态取字符：中文态把标点转中文（，。？！：；（）与引号开/闭交替），
+     * 其余（数字、# * / + @ _ 等）保持半角；英文态一律键帽原字符。
+     * 引号开/闭交替：双击 K 出“后，下次双击 K 出”；中间出了其它字符则重新从开引号开始。
+     */
+    private fun altForCurrentMode(raw: String): String {
+        if (uiState.value.isAsciiMode) return raw
+        return when (raw) {
+            "," -> "，"
+            "." -> "。"
+            "?" -> "？"
+            "!" -> "！"
+            ":" -> "："
+            ";" -> "；"
+            "(" -> "（"
+            ")" -> "）"
+            "\"" -> if (kbQuoteDqOpen) { kbQuoteDqOpen = false; "”" } else { kbQuoteDqOpen = true; "“" }
+            "'" -> if (kbQuoteSqOpen) { kbQuoteSqOpen = false; "’" } else { kbQuoteSqOpen = true; "‘" }
+            "_" -> "——"
+            "-" -> "－"
+            else -> {
+                // 输入其它字符：引号交替重置，下次从开引号开始
+                kbQuoteDqOpen = false
+                kbQuoteSqOpen = false
+                raw
+            }
+        }
+    }
+
+    /** 双引号开/闭交替状态：true=已出过开引号，下一次双击出闭引号。 */
+    private var kbQuoteDqOpen = false
+    /** 单引号开/闭交替状态。 */
+    private var kbQuoteSqOpen = false
 
     /**
      * v9.21 右滑撤销：与拂除对称。拂除时记录被删文本，右滑时按滑距逐字写回
