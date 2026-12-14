@@ -3002,12 +3002,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
                         kbSwipeKeyDuring = true
                     }
-                    if (!kbSwipeSendArmed && !kbSwipeKeyDuring && kbSwipeStartY >= 0f && !kbSwipeInvalid &&
+                    if (!kbSwipeSendArmed && kbSwipeStartY >= 0f && !kbSwipeInvalid &&
                         currentEditorPackage != null && hwSwipeSendEnabled
                     ) {
                         val dyNow = kbSwipeStartY - e.y
                         val thrNow = swipeThresholdFor(e)
-                        if (dyNow >= thrNow * 1.4f && kotlin.math.abs(dx) < dyNow * 0.6f) {
+                        if (dyNow >= thrNow * 0.8f && kotlin.math.abs(dx) < dyNow * 0.6f) {
                             kbSwipeSendArmed = true
                             gestureTrail?.showFlyUp(
                                 "发送",
@@ -3077,8 +3077,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                             "invalid=$kbSwipeInvalid",
                     )
                     when {
-                        startValid && !kbSwipeInvalid && vertical && dy >= thr * 1.4f &&
-                            hwSwipeSendEnabled && !kbSwipeKeyDuring ->
+                        startValid && !kbSwipeInvalid && vertical && dy >= thr * 0.8f &&
+                            hwSwipeSendEnabled ->
                             triggerSwipeSend()
                         startValid && quiet && !kbSwipeInvalid && vertical && !upIntent &&
                             -dy >= downThreshold && canNewline && hwSwipeNewlineEnabled -> {
