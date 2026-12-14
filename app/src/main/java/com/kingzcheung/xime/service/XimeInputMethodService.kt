@@ -2997,17 +2997,13 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     }
                     // 左滑过识别门槛 → 拂除模式（实时删）
                     val dx = e.x - kbSwipeStartX
-                    // v9.37：上滑不再按距离分档（短滑数字/长滑发送模糊带彻底取消）——
-                    // ① 双击某列 = 该列数字/符号（见上面的双击分支）
-                    // ② 长上滑（≥1.4 阈值）= 发送（保持 v9.36 逻辑，微距离要求不变，
-                    //    但现在只作为“长距离上滑”触发，与数字（改双击）彻底分开）
-                    // ③ 下滑换行逻辑不变
-                    // ④ 双击光标模式取消，hwCursorMode 永远为 false
+                    // v9.38：上滑只剩“长距=发送”一种含义（数字已改走双击），
+                    // 且全应用生效（不只微信）。滑到发送档飘绿字+轻震提示。
                     if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
                         kbSwipeKeyDuring = true
                     }
                     if (!kbSwipeSendArmed && !kbSwipeKeyDuring && kbSwipeStartY >= 0f && !kbSwipeInvalid &&
-                        currentEditorPackage == "com.tencent.mm" && hwSwipeSendEnabled
+                        currentEditorPackage != null && hwSwipeSendEnabled
                     ) {
                         val dyNow = kbSwipeStartY - e.y
                         val thrNow = swipeThresholdFor(e)
@@ -3051,43 +3047,37 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     return true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
-                    // v9.37 手势终版（无候选状态）：
-                    //  双击某列（同一位置 80~450ms 内两击）→ 上屏该列数字/符号
-                    //  长上滑（≥1.4 阈值，仅微信）→ 发送（MOVE 时已飘“发送”+轻震提示）
-                    //  短上滑出数字的旧行为已删除（改双击），避免与发送混淆
-                    //  下滑（≥2.2 阈值，仅多行框）→ 换行
+                    // v9.38 手势终版（无候选状态）：
+                    //  双击某键（同一位置 80~450ms 内两击）→ 上屏该键 Key2 键帽 Alt 字符
+                    //  长上滑（≥1.4 阈值）→ 发送：全应用生效（不只微信）。
+                    //    单行输入框回车=发送的场景（微信/QQ/短信聊天框）直接发；
+                    //    多行输入框（如备忘录）里回车是换行，不误插换行——
+                    //    由 performEditorAction(action) 按宿主声明的 action 执行，
+                    //    宿主未声明回车 action 的多行框则什么都不做（宁可不发不错发）。
+                    //  下滑（≥2.2 阈值）→ 换行（仅多行输入框）
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
                     val thr = swipeThresholdFor(e)
                     val vertical = kotlin.math.abs(dx) < kotlin.math.abs(dy) * 0.6f
-                    val wechat = currentEditorPackage == "com.tencent.mm"
-                    // v9.34 下滑换行门槛抬高到 2.2 倍阈值，且只对“能换行”的多行输入框生效：
-                    // 单行输入框（微信聊天框等）里回车等于发送，随便一划就发出去，属误触。
-                    val downThreshold = thr * 2.2f
+                    // 下滑换行：只有多行输入框才允许（单行框回车=发送，误触代价高）
                     val canNewline = supportsNewlineEditor()
-                    // v9.35 修“上滑也换行”：只要有明显的向上位移（dy ≥ 0.4 阈值），
-                    // 一律不允许进换行分支。此前只看 -dy ≥ 门槛，斜滑/坐标抖动时
-                    // 上滑可能同时满足两个条件，表现成上滑也换行。
+                    val downThreshold = thr * 2.2f
+                    // 上滑否决：明显向上位移时不进换行分支（斜滑/抖动防误判）
                     val upIntent = dy >= thr * 0.4f
-                    // v9.36 修「打完字自动换行」：抬手必须有本次 DOWN 记录的起点。
-                    // 打字时按键会连带产生触摸事件，上屏后可能收到一个没有对应 DOWN 的孤立 UP；
-                    // 那时 kbSwipeStartY 还是 -1f，dy = -1 - e.y 是个巨大负值，被当成“长距下滑”
-                    // 于是一上屏就插了个换行。起点无效一律不判定手势。
+                    // v9.36 起点校验：抬手必须有本次 DOWN 的有效起点，-1f 起点不算
                     val startValid = kbSwipeStartX >= 0f && kbSwipeStartY >= 0f
-                    // 距上次物理按键的时间：刚打完字的 400ms 内手还在键盘上移动/抬起，
-                    // 这段时间不做换行判定（上滑发送仍允许，它是用户主动动作）。
+                    // 打字静默期：刚打完字 400ms 内不判换行（发送不受限）
                     val sinceKey = android.os.SystemClock.uptimeMillis() - kbLastKeyAt
                     val quiet = sinceKey >= 400L
-                    // v9.33 诊断：每次无候选抬手都记下距离/阈值/判定输入，装上看日志能直接定位
                     FileLogger.w(
                         TAG,
                         "swipeUpDown: dy=${dy.toInt()} dx=${dx.toInt()} thr=${thr.toInt()} " +
-                            "vertical=$vertical wechat=$wechat newlineOk=$canNewline " +
+                            "vertical=$vertical pkg=$currentEditorPackage newlineOk=$canNewline " +
                             "upIntent=$upIntent startValid=$startValid sinceKey=$sinceKey " +
                             "invalid=$kbSwipeInvalid",
                     )
                     when {
-                        startValid && !kbSwipeInvalid && vertical && dy >= thr * 1.4f && wechat &&
+                        startValid && !kbSwipeInvalid && vertical && dy >= thr * 1.4f &&
                             hwSwipeSendEnabled && !kbSwipeKeyDuring ->
                             triggerSwipeSend()
                         startValid && quiet && !kbSwipeInvalid && vertical && !upIntent &&
@@ -3542,19 +3532,28 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private val selectionUpdateGate = SelectionUpdateGate()
 
     /**
-     * v9.32：无候选时上滑 = 发送（仅微信）。
+     * v9.32：无候选时上滑 = 发送。
      *
-     * v9.35 修“上滑也换行”：微信聊天输入框是多行输入框，回车在微信里等于**换行**而不是发送。
-     * 原来 action 不是 SEND 时 fallback 发回车，多行框里就插了一个换行，看起来就是“上滑也换行”。
-     * 现在一律走 performEditorAction(SEND)，永不发回车；微信不认就什么都不做，绝不误插换行。
-     * 其他应用一律不动，避免误发短信/邮件。
+     * v9.38 改为全应用生效（用户要求：微信/QQ/量子密信等都可上滑发送）。
+     * 实现按宿主声明的 imeOptions action 执行：
+     *  - SEND/GO/SEARCH/DONE/NEXT → performEditorAction(该 action)，聊天类应用即“发出”
+     *  - 未声明或 NONE → 什么都不做（多行编辑框上滑不误插换行、不误发）
+     * 永不发回车做 fallback（v9.35 教训：多行框里回车=换行）。
      */
     private fun triggerSwipeSend(): Boolean {
-        if (currentEditorPackage != "com.tencent.mm") return false
         val ic = currentInputConnection ?: return false
         val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: 0
+        val usable = action == EditorInfo.IME_ACTION_SEND ||
+            action == EditorInfo.IME_ACTION_GO ||
+            action == EditorInfo.IME_ACTION_SEARCH ||
+            action == EditorInfo.IME_ACTION_DONE ||
+            action == EditorInfo.IME_ACTION_NEXT
+        if (!usable) {
+            FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action skip (no usable action)")
+            return false
+        }
         return try {
-            ic.performEditorAction(EditorInfo.IME_ACTION_SEND)
+            ic.performEditorAction(action)
             FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action via=editorAction")
             true
         } catch (ex: Exception) {

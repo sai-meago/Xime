@@ -309,8 +309,8 @@ fun LayoutDisplaySettingsContent(
                     SectionDivider()
                     SettingsToggleItem(
                         icon = Icons.TwoTone.TouchApp,
-                        title = "长上滑发送（微信）",
-                        subtitle = "无候选词时长距上滑＝发送（滑到发送档先飘绿字提示）；数字已改走双击，不再冲突",
+                        title = "长上滑发送",
+                        subtitle = "无候选词时长距上滑＝发送（全应用生效，滑到档位先飘绿字提示）；数字走双击，不再冲突",
                         checked = hwSwipeSendEnabled,
                         onCheckedChange = { enabled ->
                             hwSwipeSendEnabled = enabled
