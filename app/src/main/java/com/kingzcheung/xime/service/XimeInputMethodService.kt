@@ -3548,13 +3548,17 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             action == EditorInfo.IME_ACTION_SEARCH ||
             action == EditorInfo.IME_ACTION_DONE ||
             action == EditorInfo.IME_ACTION_NEXT
-        if (!usable) {
-            FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action skip (no usable action)")
-            return false
-        }
+        // v9.39：微信聊天框声明的是 NO_ENTER_ACTION（action=0），按“已声明就用声明值”
+        // 的规则会被判为不可用 → 上滑什么都不做，表现为“微信也发不出去了”。
+        // 现在改为：声明了可用 action 就照它执行；没声明就仍按 SEND 试一次
+        // （performEditorAction 不会插换行，宿主不认就静默无事，绝不误插换行）。
+        val target = if (usable) action else EditorInfo.IME_ACTION_SEND
         return try {
-            ic.performEditorAction(action)
-            FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action via=editorAction")
+            ic.performEditorAction(target)
+            FileLogger.w(
+                TAG,
+                "swipe send: pkg=$currentEditorPackage declared=$action target=$target usable=$usable",
+            )
             true
         } catch (ex: Exception) {
             FileLogger.w(TAG, "swipe send failed: ${ex.message}")
