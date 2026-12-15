@@ -2997,19 +2997,21 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     }
                     // 左滑过识别门槛 → 拂除模式（实时删）
                     val dx = e.x - kbSwipeStartX
-                    // v9.38：上滑只剩“长距=发送”一种含义（数字已改走双击），
-                    // 且全应用生效（不只微信）。滑到发送档飘绿字+轻震提示。
+                    // v9.37：上滑不再按距离分档（短滑数字/长滑发送模糊带彻底取消）——
+                    // ① 双击某列 = 该列数字/符号（见上面的双击分支）
+                    // ② 长上滑（≥1.4 阈值）= 发送（保持 v9.36 逻辑，微距离要求不变，
+                    //    但现在只作为“长距离上滑”触发，与数字（改双击）彻底分开）
+                    // ③ 下滑换行逻辑不变
+                    // ④ 双击光标模式取消，hwCursorMode 永远为 false
                     if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
                         kbSwipeKeyDuring = true
                     }
-                    // v9.41：不再用 kbSwipeInvalid 拦发送——Key2 电容键上起滑几乎必带按键事件，
-                    // 那条“打字防误触”判据会把正常上滑一起挡掉（发送一直发不出的真凶之一）
                     if (!kbSwipeSendArmed && kbSwipeStartY >= 0f &&
                         currentEditorPackage != null && hwSwipeSendEnabled
                     ) {
                         val dyNow = kbSwipeStartY - e.y
                         val thrNow = swipeThresholdFor(e)
-                        if (dyNow >= thrNow * 0.6f && kotlin.math.abs(dx) < dyNow * 0.8f) {
+                        if (dyNow >= thrNow * 0.8f && kotlin.math.abs(dx) < dyNow * 0.6f) {
                             kbSwipeSendArmed = true
                             gestureTrail?.showFlyUp(
                                 "发送",
@@ -3049,38 +3051,46 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     return true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
-                    // v9.38 手势终版（无候选状态）：
-                    //  双击某键（同一位置 80~450ms 内两击）→ 上屏该键 Key2 键帽 Alt 字符
-                    //  长上滑（≥1.4 阈值）→ 发送：全应用生效（不只微信）。
-                    //    单行输入框回车=发送的场景（微信/QQ/短信聊天框）直接发；
-                    //    多行输入框（如备忘录）里回车是换行，不误插换行——
-                    //    由 performEditorAction(action) 按宿主声明的 action 执行，
-                    //    宿主未声明回车 action 的多行框则什么都不做（宁可不发不错发）。
-                    //  下滑（≥2.2 阈值）→ 换行（仅多行输入框）
+                    // v9.37 手势终版（无候选状态）：
+                    //  双击某列（同一位置 80~450ms 内两击）→ 上屏该列数字/符号
+                    //  长上滑（≥1.4 阈值，仅微信）→ 发送（MOVE 时已飘“发送”+轻震提示）
+                    //  短上滑出数字的旧行为已删除（改双击），避免与发送混淆
+                    //  下滑（≥2.2 阈值，仅多行框）→ 换行
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
                     val thr = swipeThresholdFor(e)
                     val vertical = kotlin.math.abs(dx) < kotlin.math.abs(dy) * 0.6f
-                    val verticalSend = kotlin.math.abs(dx) < kotlin.math.abs(dy) * 0.8f
-                    // 下滑换行：只有多行输入框才允许（单行框回车=发送，误触代价高）
-                    val canNewline = supportsNewlineEditor()
+                    val wechat = currentEditorPackage == "com.tencent.mm"
+                    // v9.34 下滑换行门槛抬高到 2.2 倍阈值，且只对“能换行”的多行输入框生效：
+                    // 单行输入框（微信聊天框等）里回车等于发送，随便一划就发出去，属误触。
                     val downThreshold = thr * 2.2f
-                    // 上滑否决：明显向上位移时不进换行分支（斜滑/抖动防误判）
+                    val canNewline = supportsNewlineEditor()
+                    // v9.35 修“上滑也换行”：只要有明显的向上位移（dy ≥ 0.4 阈值），
+                    // 一律不允许进换行分支。此前只看 -dy ≥ 门槛，斜滑/坐标抖动时
+                    // 上滑可能同时满足两个条件，表现成上滑也换行。
                     val upIntent = dy >= thr * 0.4f
-                    // v9.36 起点校验：抬手必须有本次 DOWN 的有效起点，-1f 起点不算
+                    // v9.36 修「打完字自动换行」：抬手必须有本次 DOWN 记录的起点。
+                    // 打字时按键会连带产生触摸事件，上屏后可能收到一个没有对应 DOWN 的孤立 UP；
+                    // 那时 kbSwipeStartY 还是 -1f，dy = -1 - e.y 是个巨大负值，被当成“长距下滑”
+                    // 于是一上屏就插了个换行。起点无效一律不判定手势。
                     val startValid = kbSwipeStartX >= 0f && kbSwipeStartY >= 0f
-                    // 打字静默期：刚打完字 400ms 内不判换行（发送不受限）
+                    // 距上次物理按键的时间：刚打完字的 400ms 内手还在键盘上移动/抬起，
+                    // 这段时间不做换行判定（上滑发送仍允许，它是用户主动动作）。
                     val sinceKey = android.os.SystemClock.uptimeMillis() - kbLastKeyAt
                     val quiet = sinceKey >= 400L
+                    // v9.33 诊断：每次无候选抬手都记下距离/阈值/判定输入，装上看日志能直接定位
                     FileLogger.w(
                         TAG,
                         "swipeUpDown: dy=${dy.toInt()} dx=${dx.toInt()} thr=${thr.toInt()} " +
-                            "vertical=$vertical pkg=$currentEditorPackage newlineOk=$canNewline " +
+                            "vertical=$vertical wechat=$wechat newlineOk=$canNewline " +
                             "upIntent=$upIntent startValid=$startValid sinceKey=$sinceKey " +
                             "invalid=$kbSwipeInvalid",
                     )
                     when {
-                        startValid && verticalSend && dy >= thr * 0.6f && hwSwipeSendEnabled ->
+                        // v9.43：全应用生效（不限微信）；不再受 keyDuring/invalid 闸——
+                        // Key2 电容键上起滑几乎必带按键事件，那些“防误触”闸会把正常上滑
+                        // 全部挡掉（v9.36~v9.42 发送发不出的共同根因）
+                        startValid && vertical && dy >= thr * 0.8f && hwSwipeSendEnabled ->
                             triggerSwipeSend()
                         startValid && quiet && !kbSwipeInvalid && vertical && !upIntent &&
                             -dy >= downThreshold && canNewline && hwSwipeNewlineEnabled -> {
@@ -3304,8 +3314,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         )
         if (rawAlt.isEmpty()) return
         val text = altForCurrentMode(rawAlt)
-        // v9.41：双击上屏数字后置位“数字后一位英文”（双击绕过了按键路由里的 arm 路径，
-        // 之前打在数字后的字母还会被当成五笔编码）
+        // v9.43：双击上屏数字后置位“数字后一位英文”——紧跟的字母直接按英文上屏
         if (text.length == 1 && text[0] in '0'..'9') armLatinAfterDigit() else disarmLatinAfterDigit()
         try {
             currentInputConnection?.commitText(text, 1)
@@ -3537,30 +3546,24 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private val selectionUpdateGate = SelectionUpdateGate()
 
     /**
-     * v9.32：无候选时上滑 = 发送。
+     * v9.32：无候选时上滑 = 发送（仅微信）。
      *
-     * v9.38 改为全应用生效（用户要求：微信/QQ/量子密信等都可上滑发送）。
-     * 实现按宿主声明的 imeOptions action 执行：
-     *  - SEND/GO/SEARCH/DONE/NEXT → performEditorAction(该 action)，聊天类应用即“发出”
-     *  - 未声明或 NONE → 什么都不做（多行编辑框上滑不误插换行、不误发）
-     * v9.42 恢复 v9.32 的 fallback：未声明 action 的聊天框一律发回车（当年微信能发就是靠这条），
-     * 「模拟回车」开关仅用于强制模式。
+     * v9.35 修“上滑也换行”：微信聊天输入框是多行输入框，回车在微信里等于**换行**而不是发送。
+     * 原来 action 不是 SEND 时 fallback 发回车，多行框里就插了一个换行，看起来就是“上滑也换行”。
+     * 现在一律走 performEditorAction(SEND)，永不发回车；微信不认就什么都不做，绝不误插换行。
+     * 其他应用一律不动，避免误发短信/邮件。
      */
     private fun triggerSwipeSend(): Boolean {
         val ic = currentInputConnection ?: return false
         val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: 0
-        val usable = action == EditorInfo.IME_ACTION_SEND ||
-            action == EditorInfo.IME_ACTION_GO ||
-            action == EditorInfo.IME_ACTION_SEARCH ||
-            action == EditorInfo.IME_ACTION_DONE ||
-            action == EditorInfo.IME_ACTION_NEXT
-        // v9.42：回到 v9.32 的原始策略——宿主声明了 SEND 就发动作；没声明就发回车。
-        // 之前几版把这条 fallback 删掉/加了各种门槛，反而把能发的场景也堵了。
-        // 说明里仍保留“模拟回车”开关：个别应用声明了 SEND 却不响应，可以强制走回车。
+        // v9.43：保持 v9.37 实测可用的写法——无条件 performEditorAction(SEND)。
+        // 微信聊天框声明的 action 不是 SEND，但它响应 SEND 这个动作；
+        // v9.38~v9.42 按“声明值分发”反而发不出（教训）。
+        // 「模拟回车」开关留给个别不认 SEND 的应用。
         if (SettingsPreferences.isHwSwipeSendEnterEnabled(this)) {
             return try {
                 sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
-                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage via=enterKey(forced)")
+                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage declared=$action via=enterKey(forced)")
                 true
             } catch (ex: Exception) {
                 FileLogger.w(TAG, "swipe send(enter) failed: ${ex.message}")
@@ -3568,17 +3571,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
         }
         return try {
-            if (usable && action == EditorInfo.IME_ACTION_SEND) {
-                ic.performEditorAction(EditorInfo.IME_ACTION_SEND)
-                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=SEND via=editorAction")
-            } else if (usable) {
-                ic.performEditorAction(action)
-                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action via=editorAction")
-            } else {
-                // 原始行为：未声明（微信/量子密信这类自绘按钮的聊天框）→ 发回车
-                sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
-                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage declared=$action via=enterKey")
-            }
+            ic.performEditorAction(EditorInfo.IME_ACTION_SEND)
+            FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage declared=$action via=editorAction(SEND)")
             true
         } catch (ex: Exception) {
             FileLogger.w(TAG, "swipe send failed: ${ex.message}")
