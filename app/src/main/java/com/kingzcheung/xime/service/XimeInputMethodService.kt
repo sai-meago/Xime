@@ -288,13 +288,19 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     // 同时把“刚按过键”的冷却从 400ms 缩短到 250ms（真正防误触主要靠打字冷却）。
     private val DTAP_MIN_MS = 80L
     private val DTAP_MAX_MS = 450L
-    private val DTAP_MAX_DX = 190f
-    private val DTAP_MAX_DY = 110f
+    // v9.44：双击改为“同一键位”判定后，坐标容差可以放宽——容差不再承担防误判职责，
+    // 只用于粗略圈定“点在同一片区域”，窄容差会让稍微点偏就判不出来。
+    private val DTAP_MAX_DX = 320f
+    private val DTAP_MAX_DY = 200f
 
     /** v9.33：上屏计数。双击只要求“两次点击之间没有上过字”，不再看时间——
      *  原来用“刚按过键 250ms”做门槛，点键盘时按键事件先到，冷却永远处于生效状态，双击就很难触发。 */
     @Volatile private var commitSeq = 0L
     private var kbLastTapCommitSeq = -1L
+
+    /** v9.44：上一次点击命中的键 id。双击要求两次落在同一键位——只靠坐标容差在
+     *  相邻键之间容易误判，按键位一致判定既准又能区分“快速打相邻两键”。 */
+    private var kbLastTapKeyId: String? = null
 
     /**
      * v9.32：数字后一位英文。
@@ -2925,6 +2931,63 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             gestureTrail?.fadeOut()
             FileLogger.w(TAG, "gesture: cursor mode auto-OFF on typing")
         }
+        // v9.44：双击判定提到公共入口。原来只在“无候选”分支里判——五笔打字时屏幕上
+        // 一直挂着候选，双击几乎不触发（实测“非常不灵敏”）。现在不分组合态，用
+        // 「同一键位 + 间隔 80~450ms」判定；命中时若第一下已经把字符/编码打进了输入框，
+        // 先在 key-processing 队列里退一格、再上键帽字符，保证双击只输出一个字符。
+        if (kbSwipeMode == KB_SWIPE_NONE && hwSymbolSwipeEnabled &&
+            (e.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
+                e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN)
+        ) {
+            val tapNow = android.os.SystemClock.uptimeMillis()
+            val sinceLastTap = tapNow - kbLastTapAt
+            val near = kotlin.math.abs(e.x - kbLastTapX) < DTAP_MAX_DX &&
+                kotlin.math.abs(e.y - kbLastTapY) < DTAP_MAX_DY
+            val keyNow = altHitAt(e)?.first
+            val keyPrev = kbLastTapKeyId
+            if (kbLastTapAt > 0L && sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS &&
+                near && keyNow != null && keyNow == keyPrev
+            ) {
+                val commitsBetween = commitSeq - kbLastTapCommitSeq
+                var backspaces = commitsBetween.toInt().coerceIn(0, 2)
+                if (backspaces == 0) {
+                    // 兜底：物理按键事件有可能先于触摸事件到达，第一下已在记录前上屏，
+                    // 此时 commitSeq 差值看不出来——直接看光标前是否卡着这个键的字母/编码。
+                    val before = try {
+                        currentInputConnection?.getTextBeforeCursor(2, 0)?.toString() ?: ""
+                    } catch (ex: Exception) {
+                        ""
+                    }
+                    if (before.isNotEmpty() && before.last().toString().equals(keyNow, ignoreCase = true)) {
+                        backspaces = 1
+                    }
+                }
+                FileLogger.w(
+                    TAG,
+                    "dtap hit: key=$keyNow dt=${sinceLastTap}ms commits=$commitsBetween back=$backspaces",
+                )
+                doubleTapAltAt(e, backspaces = backspaces)
+                kbLastTapAt = 0L
+                kbLastTapCommitSeq = -1L
+                kbLastTapKeyId = null
+                // 双击消费掉本次触摸，不进入手势流程
+                kbSwipeStartX = e.x
+                kbSwipeStartY = e.y
+                kbSwipeMode = KB_SWIPE_NONE
+                return true
+            }
+            if (kbLastTapAt > 0L && sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS) {
+                FileLogger.w(
+                    TAG,
+                    "dtap rejected: now=$keyNow prev=$keyPrev dt=${sinceLastTap}ms near=$near",
+                )
+            }
+            kbLastTapAt = tapNow
+            kbLastTapX = e.x
+            kbLastTapY = e.y
+            kbLastTapKeyId = keyNow
+            kbLastTapCommitSeq = commitSeq
+        }
         // 打字中（有候选）：拦截手势流，抬手才判定（上滑选字 / 左滑清编码）
         // 非打字：按下先记起点，识别出左滑/右滑后接管（拂除删字/右滑撤销）
         if (!composing && kbSwipeMode == KB_SWIPE_NONE) {
@@ -2943,52 +3006,18 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     kbSwipeSendArmed = false
                     // v9.28：非打字态手势（拂除/撤回/光标）同样对着当前窗口确认光效层
                     if (hwGestureTrailEnabled) ensureGestureTrail()
-                    // v9.25 双击检测修误触（"打不进文本框"元凶）：打字时每次按键也会产生触摸
-                    // 按下，快速打字相邻两键间隔 <300ms、位置又近，会被误判成双击进光标模式。
-                    // 现在要求：刚按过键 400ms 内的触摸不算双击；双击间隔限 120~300ms；容差收紧。
-                    val now = android.os.SystemClock.uptimeMillis()
-                    val sinceLastTap = now - kbLastTapAt
-                    val near = kotlin.math.abs(e.x - kbLastTapX) < DTAP_MAX_DX &&
-                        kotlin.math.abs(e.y - kbLastTapY) < DTAP_MAX_DY
-                    // 两次点击之间没上过字 → 才算双击（不再依赖“距上次按键多久”的时间窗）
-                    val noCommitBetween = commitSeq == kbLastTapCommitSeq
-                    val typingCooldown = !noCommitBetween
-                    // v9.37 双击选符号：双击某列 → 上屏该列对应的数字/符号（与原上滑数字
-                    // 同一套 Alt 层映射，Q 行 0-9）；双击不再进光标模式（该功能已取消）。
-                    // 仍保留“两次点击之间没上过字”闸门：打字时相邻两键快速连点不算双击。
-                    // 受「双击选数字」开关（原符号直滑开关）控制。
-                    if (hwSymbolSwipeEnabled && !typingCooldown &&
-                        sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS && near
-                    ) {
-                        commitKeyAltAt(e)
-                        kbLastTapAt = 0L
-                        kbLastTapCommitSeq = -1L
-                        FileLogger.w(
-                            TAG,
-                            "dtap symbol: x=${e.x.toInt()} y=${e.y.toInt()} " +
-                                "dt=${sinceLastTap}ms dx=${(e.x - kbLastTapX).toInt()} dy=${(e.y - kbLastTapY).toInt()}",
-                        )
-                        // 双击消费掉本次触摸，不进入手势流程
-                        kbSwipeStartX = e.x
-                        kbSwipeStartY = e.y
-                        return true
-                    }
-                    // 诊断：间隔落在双击窗口内却没触发，记下是被哪条规则挡掉的
-                    if (kbLastTapAt > 0L && sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS) {
-                        FileLogger.w(
-                            TAG,
-                                "dtap rejected: dt=${sinceLastTap}ms dx=${(e.x - kbLastTapX).toInt()} " +
-                                    "dy=${(e.y - kbLastTapY).toInt()} near=$near " +
-                                    "committed=$typingCooldown",
-                        )
-                    }
-                    kbLastTapAt = now
-                    kbLastTapX = e.x
-                    kbLastTapY = e.y
-                    kbLastTapCommitSeq = commitSeq
+                    // 双击判定已在 onGenericMotionEvent 入口统一处理（v9.44），此处不再重复。
                     return true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
+                    // v9.44：位移超出点击范围 → 作废双击候选，避免“连划两次”被当成双击吞掉
+                    if (kbLastTapAt > 0L &&
+                        (kotlin.math.abs(e.x - kbLastTapX) > DTAP_MAX_DX ||
+                            kotlin.math.abs(e.y - kbLastTapY) > DTAP_MAX_DY)
+                    ) {
+                        kbLastTapAt = 0L
+                        kbLastTapKeyId = null
+                    }
                     // 光标模式：左右滑移动光标（每滑 8% 键宽移 1 字符位）
                     if (hwCursorMode) {
                         cursorMoveProgress(e)
@@ -3143,6 +3172,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 }
             }
             android.view.MotionEvent.ACTION_MOVE -> {
+                // v9.44：位移超出点击范围 → 作废双击候选，避免“连划两次”被当成双击吞掉
+                if (kbLastTapAt > 0L &&
+                    (kotlin.math.abs(e.x - kbLastTapX) > DTAP_MAX_DX ||
+                        kotlin.math.abs(e.y - kbLastTapY) > DTAP_MAX_DY)
+                ) {
+                    kbLastTapAt = 0L
+                    kbLastTapKeyId = null
+                }
                 // v9.36：手势期间按过键 → 记为“键上滑”（只飞字，不发送）
                 if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
                     kbSwipeKeyDuring = true
@@ -3280,7 +3317,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 中文态上中文标点，英文态上键帽原字符（见 [altForCurrentMode]）。
      * 功能键（alt/删除/$/回车/shift/sym/空格/空白键）格内无字符，双击不动作。
      */
-    private fun commitKeyAltAt(e: android.view.MotionEvent) {
+    private fun altHitAt(e: android.view.MotionEvent): Triple<String, String, Float>? {
         val xRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_X)
         val yRange = e.device?.getMotionRange(android.view.MotionEvent.AXIS_Y)
         val xMin = xRange?.min ?: 0f
@@ -3294,7 +3331,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         val rows = key2AltRows
         val rowIdx = (yr * rows.size).toInt().coerceIn(0, rows.size - 1)
         val row = rows[rowIdx]
-        val totalW = row.sumOf { it.third.toDouble() }.toFloat().takeIf { it > 0f } ?: return
+        val totalW = row.sumOf { it.third.toDouble() }.toFloat().takeIf { it > 0f } ?: return null
         val local = xr * totalW
         var acc = 0f
         var hit: Triple<String, String, Float>? = null
@@ -3305,29 +3342,36 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
             acc += cell.third
         }
-        val keyId = hit?.first ?: return
-        val rawAlt = hit!!.second
-        FileLogger.w(
-            TAG,
-            "dtap key: row=$rowIdx key=$keyId yr=${"%.2f".format(yr)} xr=${"%.2f".format(xr)} " +
-                "raw=$rawAlt ascii=${uiState.value.isAsciiMode}",
-        )
+        return hit?.also {
+            FileLogger.w(
+                TAG,
+                "dtap key: row=$rowIdx key=${it.first} yr=${"%.2f".format(yr)} xr=${"%.2f".format(xr)} " +
+                    "raw=${it.second} ascii=${uiState.value.isAsciiMode}",
+            )
+        }
+    }
+
+    /**
+     * v9.44：双击上屏键帽字符。
+     *
+     * 走 key-processing 队列：若第一下点击已经把字符/编码打进了输入框，先在队列里退一格，
+     * 再在主线程 commit——顺序由队列保证，不会出现“先上字符又被退格删掉”的竞态。
+     * 数字上屏后置位「数字后一位英文」。
+     */
+    private fun doubleTapAltAt(e: android.view.MotionEvent, backspaces: Int) {
+        val hit = altHitAt(e) ?: return
+        val rawAlt = hit.second
         if (rawAlt.isEmpty()) return
         val text = altForCurrentMode(rawAlt)
-        // v9.43：双击上屏数字后置位“数字后一位英文”——紧跟的字母直接按英文上屏
-        if (text.length == 1 && text[0] in '0'..'9') armLatinAfterDigit() else disarmLatinAfterDigit()
-        try {
-            currentInputConnection?.commitText(text, 1)
-            // 飘字反馈：确认这次双击上的是哪个字符
-            gestureTrail?.showFlyUp(
-                text,
-                kbXRatio(e),
-                26f * resources.displayMetrics.scaledDensity,
-                0xFF7ED456.toInt(),
-            )
-        } catch (ex: Exception) {
-            FileLogger.w(TAG, "dtap key commit failed: ${ex.message}")
-        }
+        if (text.isEmpty()) return
+        // 飘字反馈：确认这次双击上的是哪个字符
+        gestureTrail?.showFlyUp(
+            text,
+            kbXRatio(e),
+            26f * resources.displayMetrics.scaledDensity,
+            0xFF7ED456.toInt(),
+        )
+        keyRouter.handleDoubleTapAlt(text, backspaces)
     }
 
     /**

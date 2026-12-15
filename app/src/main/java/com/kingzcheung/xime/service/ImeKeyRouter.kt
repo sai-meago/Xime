@@ -519,6 +519,24 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     }
                 }
                 else -> {
+                    // v9.44：数字后一位英文提到计算器路由之前判定——数字/符号键盘上
+                    // routeCalculatorKey 命中后会直接 return@launch，原来放在后面永远执行不到。
+                    if (!state.isAsciiMode && key.length == 1) {
+                        val kc = key[0]
+                        val letterKey = kc in 'a'..'z' || kc in 'A'..'Z'
+                        if (letterKey && service.consumeLatinAfterDigit()) {
+                            val ch = if (isShifted) key.uppercase() else key.lowercase()
+                            withContext(Dispatchers.Main) { service.commitText(ch) }
+                            return@launch
+                        }
+                        if (kc in '0'..'9') {
+                            // 组合态里的 1~9 是选词，不当成“输入了数字”
+                            if (!candState.isComposing) service.armLatinAfterDigit()
+                        } else if (!letterKey) {
+                            service.disarmLatinAfterDigit()
+                        }
+                    }
+
                     val isNumberKeyboard = service.keyboardViewModel.keyboardState.value is com.kingzcheung.xime.ui.keyboard.KeyboardLayoutState.Number
                     val isCommonSymbolKeyboard = service.keyboardViewModel.keyboardState.value is com.kingzcheung.xime.ui.keyboard.KeyboardLayoutState.CommonSymbol
 
@@ -555,24 +573,6 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                         updateCalculatorCandidates()
                     }
                     
-                    // v9.32：数字后一位英文——刚打了数字，紧跟的那一个字母直接按英文原样上屏；
-                    // 只吃一位，之后自动回到中文，不改变中/英模式。
-                    if (!state.isAsciiMode && key.length == 1) {
-                        val kc = key[0]
-                        val letterKey = kc in 'a'..'z' || kc in 'A'..'Z'
-                        if (letterKey && service.consumeLatinAfterDigit()) {
-                            val ch = if (isShifted) key.uppercase() else key.lowercase()
-                            withContext(Dispatchers.Main) { service.commitText(ch) }
-                            return@launch
-                        }
-                        if (kc in '0'..'9') {
-                            // 组合态里的 1~9 是选词，不当成“输入了数字”
-                            if (!candState.isComposing) service.armLatinAfterDigit()
-                        } else if (!letterKey) {
-                            service.disarmLatinAfterDigit()
-                        }
-                    }
-
                     // 数字选词拦截（插件候选变换存在时）：数字键不进入引擎——rime 会自行选
                     // 引擎候选并返回 committedText，绕过插件候选；映射为对应位置显示候选的
                     // 点击（selectCandidateAsync 按 candidateActions 分流上屏）。
@@ -964,6 +964,38 @@ internal fun handleHardwareAltChar(ch: Char) {
             }
         }
         FileLogger.i(XimeInputMethodService.TAG, "dispatchAsciiSwitch handled, total ${(System.nanoTime() - t0) / 1_000_000}ms (queue+rimeLock+main)")
+    }
+
+    /**
+     * v9.44：双击上屏键帽字符（键帽 Alt 层，见 XimeInputMethodService.key2AltRows）。
+     *
+     * 走 key-processing 队列：第一下点击可能已经把字符/编码打进输入框，
+     * 这里先在队列里退一格，再回主线程上屏——与按键、退格同队列保序，
+     * 不会出现“先上字符又被退格删掉”的竞态。
+     */
+    internal fun handleDoubleTapAlt(text: String, backspaces: Int) {
+        val n = backspaces.coerceIn(0, 2)
+        val job = service.serviceScope.launch(
+            service.keyProcessingDispatcher,
+            start = CoroutineStart.LAZY,
+        ) {
+            try {
+                repeat(n) { processDeleteKey() }
+            } catch (t: Throwable) {
+                FileLogger.e(XimeInputMethodService.TAG, "doubleTap backspace failed", t)
+            }
+            withContext(Dispatchers.Main) {
+                service.commitText(text)
+                // 数字上屏后置位“数字后一位英文”，紧跟的字母按英文原样上屏
+                if (text.length == 1 && text[0] in '0'..'9') service.armLatinAfterDigit()
+                else service.disarmLatinAfterDigit()
+            }
+            FileLogger.w(
+                XimeInputMethodService.TAG,
+                "doubleTap alt: text=$text backspaces=$n",
+            )
+        }
+        service.keyJobs.trySend(job)
     }
 
     /**
