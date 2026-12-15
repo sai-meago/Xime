@@ -102,6 +102,10 @@ fun LayoutDisplaySettingsContent(
     var hwSwipeSendEnabled by remember {
         mutableStateOf(SettingsPreferences.isHwSwipeSendEnabled(context))
     }
+    // v9.41：上滑发送方式（false=编辑器动作，true=模拟回车）
+    var hwSwipeSendEnter by remember {
+        mutableStateOf(SettingsPreferences.isHwSwipeSendEnterEnabled(context))
+    }
     var hwSwipeNewlineEnabled by remember {
         mutableStateOf(SettingsPreferences.isHwSwipeNewlineEnabled(context))
     }
@@ -315,6 +319,17 @@ fun LayoutDisplaySettingsContent(
                         onCheckedChange = { enabled ->
                             hwSwipeSendEnabled = enabled
                             SettingsPreferences.setHwSwipeSendEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.AutoMirrored.TwoTone.KeyboardReturn,
+                        title = "发送方式：模拟回车键",
+                        subtitle = "开着＝上滑发送等同于按一次回车（适合开着“回车发送”的应用）；关着＝发系统编辑器动作（微信等自绘按钮的应用可能无反应）",
+                        checked = hwSwipeSendEnter,
+                        onCheckedChange = { enabled ->
+                            hwSwipeSendEnter = enabled
+                            SettingsPreferences.setHwSwipeSendEnterEnabled(context, enabled)
                         }
                     )
                     SectionDivider()

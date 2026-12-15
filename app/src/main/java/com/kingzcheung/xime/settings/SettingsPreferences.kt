@@ -157,6 +157,9 @@ object SettingsPreferences {
     /** v9.34：无候选时长距下滑换行（仅多行输入框），默认开。 */
     private const val KEY_HW_SWIPE_NEWLINE_ENABLED = "hw_swipe_newline_enabled"
 
+    /** v9.41：上滑发送方式——false=发编辑器动作（推荐）；true=模拟回车键（适合开着“回车发送”的应用）。 */
+    private const val KEY_HW_SWIPE_SEND_ENTER = "hw_swipe_send_enter"
+
     /** 非打字态左滑拂除删字，默认开。 */
     fun isHwWipeDeleteEnabled(context: Context): Boolean =
         getPrefs(context).getBoolean(KEY_HW_WIPE_DELETE_ENABLED, true)
@@ -199,6 +202,14 @@ object SettingsPreferences {
 
     fun setHwSwipeSendEnabled(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_HW_SWIPE_SEND_ENABLED, enabled).apply()
+    }
+
+    /** v9.41：上滑发送是否改为“模拟回车键”（默认关＝发编辑器动作）。 */
+    fun isHwSwipeSendEnterEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_SWIPE_SEND_ENTER, false)
+
+    fun setHwSwipeSendEnterEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_SWIPE_SEND_ENTER, enabled).apply()
     }
 
     /** v9.34：无候选时长距下滑 = 换行（只对多行输入框），默认开。 */

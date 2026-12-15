@@ -3002,12 +3002,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
                         kbSwipeKeyDuring = true
                     }
-                    if (!kbSwipeSendArmed && kbSwipeStartY >= 0f && !kbSwipeInvalid &&
+                    // v9.41：不再用 kbSwipeInvalid 拦发送——Key2 电容键上起滑几乎必带按键事件，
+                    // 那条“打字防误触”判据会把正常上滑一起挡掉（发送一直发不出的真凶之一）
+                    if (!kbSwipeSendArmed && kbSwipeStartY >= 0f &&
                         currentEditorPackage != null && hwSwipeSendEnabled
                     ) {
                         val dyNow = kbSwipeStartY - e.y
                         val thrNow = swipeThresholdFor(e)
-                        if (dyNow >= thrNow * 0.8f && kotlin.math.abs(dx) < dyNow * 0.6f) {
+                        if (dyNow >= thrNow * 0.6f && kotlin.math.abs(dx) < dyNow * 0.8f) {
                             kbSwipeSendArmed = true
                             gestureTrail?.showFlyUp(
                                 "发送",
@@ -3059,6 +3061,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     val dx = e.x - kbSwipeStartX
                     val thr = swipeThresholdFor(e)
                     val vertical = kotlin.math.abs(dx) < kotlin.math.abs(dy) * 0.6f
+                    val verticalSend = kotlin.math.abs(dx) < kotlin.math.abs(dy) * 0.8f
                     // 下滑换行：只有多行输入框才允许（单行框回车=发送，误触代价高）
                     val canNewline = supportsNewlineEditor()
                     val downThreshold = thr * 2.2f
@@ -3077,8 +3080,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                             "invalid=$kbSwipeInvalid",
                     )
                     when {
-                        startValid && !kbSwipeInvalid && vertical && dy >= thr * 0.8f &&
-                            hwSwipeSendEnabled ->
+                        startValid && verticalSend && dy >= thr * 0.6f && hwSwipeSendEnabled ->
                             triggerSwipeSend()
                         startValid && quiet && !kbSwipeInvalid && vertical && !upIntent &&
                             -dy >= downThreshold && canNewline && hwSwipeNewlineEnabled -> {
@@ -3302,6 +3304,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         )
         if (rawAlt.isEmpty()) return
         val text = altForCurrentMode(rawAlt)
+        // v9.41：双击上屏数字后置位“数字后一位英文”（双击绕过了按键路由里的 arm 路径，
+        // 之前打在数字后的字母还会被当成五笔编码）
+        if (text.length == 1 && text[0] in '0'..'9') armLatinAfterDigit() else disarmLatinAfterDigit()
         try {
             currentInputConnection?.commitText(text, 1)
             // 飘字反馈：确认这次双击上的是哪个字符
@@ -3553,6 +3558,19 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 现在改为：声明了可用 action 就照它执行；没声明就仍按 SEND 试一次
         // （performEditorAction 不会插换行，宿主不认就静默无事，绝不误插换行）。
         val target = if (usable) action else EditorInfo.IME_ACTION_SEND
+        // v9.41：有些应用（微信、量子密信等自绘发送按钮）完全不理会编辑器动作，
+        // 上滑只能“看到发送字样但发不出去”。设置里可切到“模拟回车键”，
+        // 等价于替用户按一次物理回车——前提是该会话开着“回车发送”。
+        if (SettingsPreferences.isHwSwipeSendEnterEnabled(this)) {
+            return try {
+                sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
+                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage via=enterKey")
+                true
+            } catch (ex: Exception) {
+                FileLogger.w(TAG, "swipe send(enter) failed: ${ex.message}")
+                false
+            }
+        }
         return try {
             ic.performEditorAction(target)
             FileLogger.w(
