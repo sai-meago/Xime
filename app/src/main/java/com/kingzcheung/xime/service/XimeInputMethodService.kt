@@ -3543,7 +3543,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 实现按宿主声明的 imeOptions action 执行：
      *  - SEND/GO/SEARCH/DONE/NEXT → performEditorAction(该 action)，聊天类应用即“发出”
      *  - 未声明或 NONE → 什么都不做（多行编辑框上滑不误插换行、不误发）
-     * 永不发回车做 fallback（v9.35 教训：多行框里回车=换行）。
+     * v9.42 恢复 v9.32 的 fallback：未声明 action 的聊天框一律发回车（当年微信能发就是靠这条），
+     * 「模拟回车」开关仅用于强制模式。
      */
     private fun triggerSwipeSend(): Boolean {
         val ic = currentInputConnection ?: return false
@@ -3553,18 +3554,13 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             action == EditorInfo.IME_ACTION_SEARCH ||
             action == EditorInfo.IME_ACTION_DONE ||
             action == EditorInfo.IME_ACTION_NEXT
-        // v9.39：微信聊天框声明的是 NO_ENTER_ACTION（action=0），按“已声明就用声明值”
-        // 的规则会被判为不可用 → 上滑什么都不做，表现为“微信也发不出去了”。
-        // 现在改为：声明了可用 action 就照它执行；没声明就仍按 SEND 试一次
-        // （performEditorAction 不会插换行，宿主不认就静默无事，绝不误插换行）。
-        val target = if (usable) action else EditorInfo.IME_ACTION_SEND
-        // v9.41：有些应用（微信、量子密信等自绘发送按钮）完全不理会编辑器动作，
-        // 上滑只能“看到发送字样但发不出去”。设置里可切到“模拟回车键”，
-        // 等价于替用户按一次物理回车——前提是该会话开着“回车发送”。
+        // v9.42：回到 v9.32 的原始策略——宿主声明了 SEND 就发动作；没声明就发回车。
+        // 之前几版把这条 fallback 删掉/加了各种门槛，反而把能发的场景也堵了。
+        // 说明里仍保留“模拟回车”开关：个别应用声明了 SEND 却不响应，可以强制走回车。
         if (SettingsPreferences.isHwSwipeSendEnterEnabled(this)) {
             return try {
                 sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
-                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage via=enterKey")
+                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage via=enterKey(forced)")
                 true
             } catch (ex: Exception) {
                 FileLogger.w(TAG, "swipe send(enter) failed: ${ex.message}")
@@ -3572,11 +3568,17 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
         }
         return try {
-            ic.performEditorAction(target)
-            FileLogger.w(
-                TAG,
-                "swipe send: pkg=$currentEditorPackage declared=$action target=$target usable=$usable",
-            )
+            if (usable && action == EditorInfo.IME_ACTION_SEND) {
+                ic.performEditorAction(EditorInfo.IME_ACTION_SEND)
+                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=SEND via=editorAction")
+            } else if (usable) {
+                ic.performEditorAction(action)
+                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage action=$action via=editorAction")
+            } else {
+                // 原始行为：未声明（微信/量子密信这类自绘按钮的聊天框）→ 发回车
+                sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
+                FileLogger.w(TAG, "swipe send: pkg=$currentEditorPackage declared=$action via=enterKey")
+            }
             true
         } catch (ex: Exception) {
             FileLogger.w(TAG, "swipe send failed: ${ex.message}")
