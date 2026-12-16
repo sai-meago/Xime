@@ -236,13 +236,17 @@ fun HardwareKeyboardCandidateBar(
                     // v9.19：候选按页等宽均分（每列居中），与键盘上滑选字的水平区域一一对应：
                     // 左列=第1个候选、中列=中间、右列=最后一个。量多时列变窄但仍单行。
                     val shown = candidates.take(pageSize.coerceIn(1, 30))
+                    // v9.45：候选右起排列（最右=第 1 个候选），右手单手打字时拇指够得着。
+                    // 遍历顺序反转，但 index 仍是原候选位次（点击/选词按原位次）。
+                    val order = shown.indices.reversed().toList()
                     // v9.31 对齐黑莓原版：候选均分 + 格间细竖线，首选候选标绿
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        shown.forEachIndexed { index, candidate ->
+                        order.forEachIndexed { pos, index ->
+                            val candidate = shown[index]
                             val isActive = index == highlightIndex
                             val label = (index + 1) % 10
                             val labelText = if (index == 9) "0" else "$label"
@@ -288,7 +292,7 @@ fun HardwareKeyboardCandidateBar(
                                 }
                             }
                             // 候选之间的细竖线（原版样式）：上下各留一小段，不顶到边
-                            if (index != shown.lastIndex) {
+                            if (pos != order.lastIndex) {
                                 Box(
                                     modifier = Modifier
                                         .width(1.dp)

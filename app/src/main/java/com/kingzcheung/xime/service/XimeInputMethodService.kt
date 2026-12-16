@@ -302,6 +302,20 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      *  相邻键之间容易误判，按键位一致判定既准又能区分“快速打相邻两键”。 */
     private var kbLastTapKeyId: String? = null
 
+    /** v9.44：双击命中后紧接着到达的那一次按键，是双击本身的按键事件（键盘按下同时
+     *  产生触摸事件和按键事件）。必须把它吞掉——否则它会先消耗掉刚置位的
+     *  「数字后一位英文」，用户紧接着打的字母就又变成中文了。 */
+    @Volatile private var kbDoubleTapKeyPending: String? = null
+    @Volatile private var kbDoubleTapPendingAt = 0L
+
+    /** v9.45：按键层双击识别——上一次按下的键与时刻。 */
+    private var kbLastKeyTapAt = 0L
+    private var kbLastKeyTapId: String? = null
+
+    /** v9.45：双击由按键层识别（见 [keyTapDoubleCheck]）。为 true 时触摸层判定停用，
+     *  避免同一次双击被两层各触发一次。 */
+    private val KB_DTAP_BY_KEY_TAP = true
+
     /**
      * v9.32：数字后一位英文。
      *
@@ -2351,6 +2365,27 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         if (key != null) {
             // 硬件 Shift+符号：keyCodeToKey 不转换 Shift，系统 keyCharacterMap 已被消费，在此补转换
             val effKey = if (isShifted) (shiftedSymbol(key, !uiState.value.isAsciiMode) ?: key) else key
+            // v9.45：双击改由按键层识别。键盘每次按下都会产生按键事件，用它判双击最可靠：
+            // 时间、键位都精确，不依赖触摸坐标，也不存在“第二下按键事件反过来把
+            // 刚置位的『数字后一位英文』吃掉”这类时序打架。
+            if (keyTapDoubleCheck(effKey, e.repeatCount)) return true
+            // v9.44：双击命中后紧跟着的那次按键，是双击第二下自带的按键事件——吞掉它。
+            // 不吞的后果：它会走一遍正常输入，把刚置位的「数字后一位英文」当场消耗掉，
+            // 用户接下来打的字母又进中文（这是“数字后跟着的还是中文”的直接原因）。
+            val pendKey = kbDoubleTapKeyPending
+            if (pendKey != null) {
+                if (effKey == pendKey &&
+                    android.os.SystemClock.uptimeMillis() - kbDoubleTapPendingAt < 400L
+                ) {
+                    kbDoubleTapKeyPending = null
+                    FileLogger.w(TAG, "dtap key swallowed: $effKey")
+                    return true
+                }
+                // 超时作废；未超时且键不同（用户已改打别的键）也保留到过期，避免错吞
+                if (android.os.SystemClock.uptimeMillis() - kbDoubleTapPendingAt >= 400L) {
+                    kbDoubleTapKeyPending = null
+                }
+            }
             keyRouter.handleKeyPress(effKey, isShifted)
             return true
         }
@@ -2935,7 +2970,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 一直挂着候选，双击几乎不触发（实测“非常不灵敏”）。现在不分组合态，用
         // 「同一键位 + 间隔 80~450ms」判定；命中时若第一下已经把字符/编码打进了输入框，
         // 先在 key-processing 队列里退一格、再上键帽字符，保证双击只输出一个字符。
-        if (kbSwipeMode == KB_SWIPE_NONE && hwSymbolSwipeEnabled &&
+        if (!KB_DTAP_BY_KEY_TAP && kbSwipeMode == KB_SWIPE_NONE && hwSymbolSwipeEnabled &&
             (e.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
                 e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN)
         ) {
@@ -2966,6 +3001,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     TAG,
                     "dtap hit: key=$keyNow dt=${sinceLastTap}ms commits=$commitsBetween back=$backspaces",
                 )
+                // 第二下按键本身的按键事件随后就到：记为待吞掉，避免它消耗
+                // 「数字后一位英文」标记（见 onKeyDown 里的拦截）
+                kbDoubleTapKeyPending = keyNow
+                kbDoubleTapPendingAt = tapNow
                 doubleTapAltAt(e, backspaces = backspaces)
                 kbLastTapAt = 0L
                 kbLastTapCommitSeq = -1L
@@ -3375,6 +3414,44 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     /**
+     * v9.45：按键层双击识别。同一键在 80~450ms 内按下两次 → 出该键键帽字符。
+     *
+     * 键盘每次按下都会产生按键事件，用它判双击最可靠：时间与键位都精确，不依赖触摸坐标，
+     * 也不会出现“第二下按键事件反过来消耗掉『数字后一位英文』”的时序问题。
+     * 第一次按键上屏的字符由 [handleDoubleTapAlt] 在队列里先退掉，第二次按键直接吞掉。
+     */
+    private fun keyTapDoubleCheck(effKey: String, repeatCount: Int): Boolean {
+        if (!hwSymbolSwipeEnabled || repeatCount > 0) return false
+        if (effKey.length != 1 || effKey[0] !in 'a'..'z') return false
+        val now = android.os.SystemClock.uptimeMillis()
+        val dt = now - kbLastKeyTapAt
+        if (kbLastKeyTapId == effKey && dt in DTAP_MIN_MS..DTAP_MAX_MS) {
+            kbLastKeyTapAt = 0L
+            kbLastKeyTapId = null
+            val text = altTextForKeyId(effKey) ?: return false
+            FileLogger.w(TAG, "dtap keytap: key=$effKey dt=${dt}ms text=$text")
+            keyRouter.handleDoubleTapAlt(text, 1)
+            return true
+        }
+        kbLastKeyTapAt = now
+        kbLastKeyTapId = effKey
+        return false
+    }
+
+    /** 键 id → 当前模式下应上屏的键帽字符（见 [key2AltRows] 与 [altForCurrentMode]）。 */
+    private fun altTextForKeyId(keyId: String): String? {
+        for (row in key2AltRows) {
+            for (cell in row) {
+                if (cell.first == keyId) {
+                    if (cell.second.isEmpty()) return null
+                    return altForCurrentMode(cell.second)
+                }
+            }
+        }
+        return null
+    }
+
+    /**
      * Key2 键帽 Alt 层实拍表（每行：键 id、英文 Alt 字符、占宽格数）。
      * 行 1~3 各 10 格满宽（含删除/alt/$/回车等功能键占格），底排 7 键按实宽铺满。
      */
@@ -3545,7 +3622,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             ?: resources.displayMetrics.widthPixels.toFloat()
         val frac = ((e.x - xMin) / xSpan).coerceIn(0f, 0.9999f)
         val n = candidates.size
-        val index = (frac * n).toInt().coerceIn(0, n - 1)
+        // v9.45：候选栏改为右起排列（最右是第 1 个候选），上滑选字按同一方向映射
+        val index = ((1f - frac) * n).toInt().coerceIn(0, n - 1)
         try {
             val picked = candidates[index]
             keyRouter.selectCandidate(index)
@@ -3556,7 +3634,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     resources.displayMetrics.scaledDensity
                 gestureTrail?.showFlyUp(
                     text = picked,
-                    xRatio = (index + 0.5f) / n,
+                    xRatio = 1f - (index + 0.5f) / n,
                     textSizePx = labelPx,
                     // 首选候选是绿色，飞出去的字跟它同色
                     color = if (index == 0) 0xFF7ED456.toInt() else 0xFFFFFFFF.toInt(),
