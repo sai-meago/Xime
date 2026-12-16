@@ -316,7 +316,7 @@ fun LayoutDisplaySettingsContent(
                     )
                     SectionDivider()
                     SettingsToggleItem(
-                        icon = Icons.TwoTone.SwapHoriz,
+                        icon = Icons.TwoTone.SwipeRight,
                         title = "候选栏从右往左",
                         subtitle = "开＝候选从右端排起、首选落在最右（右手单手更好够）；关＝回到从左往右",
                         checked = hwCandidateRtl,
