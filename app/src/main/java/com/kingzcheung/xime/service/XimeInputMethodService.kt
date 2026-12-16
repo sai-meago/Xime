@@ -312,6 +312,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private var kbLastKeyTapAt = 0L
     private var kbLastKeyTapId: String? = null
 
+    /** v9.46：第一下按键前是否“空闲”（无编码/候选/待上屏英文）。双击只允许
+     *  从空闲态发起；打字中途连按相同字母不触发（见 [keyTapDoubleCheck]）。 */
+    private var kbLastKeyTapIdle = false
+
     /** v9.45：双击由按键层识别（见 [keyTapDoubleCheck]）。为 true 时触摸层判定停用，
      *  避免同一次双击被两层各触发一次。 */
     private val KB_DTAP_BY_KEY_TAP = true
@@ -3419,15 +3423,32 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      * 键盘每次按下都会产生按键事件，用它判双击最可靠：时间与键位都精确，不依赖触摸坐标，
      * 也不会出现“第二下按键事件反过来消耗掉『数字后一位英文』”的时序问题。
      * 第一次按键上屏的字符由 [handleDoubleTapAlt] 在队列里先退掉，第二次按键直接吞掉。
+     *
+     * v9.46：双击只在“没在打字”的状态下允许——第一次按键时输入栏必须为空（无编码、
+     * 无候选、无待上屏英文）。打字打到一半连按两个相同字母（如五笔 gg）是正常输入，
+     * 绝不能被当成双击。注意判定以“第一下按键之前”的状态为准：空闲时双击的第一下
+     * 自然会开启新编码，那不算“在打字”。
      */
     private fun keyTapDoubleCheck(effKey: String, repeatCount: Int): Boolean {
         if (!hwSymbolSwipeEnabled || repeatCount > 0) return false
         if (effKey.length != 1 || effKey[0] !in 'a'..'z') return false
         val now = android.os.SystemClock.uptimeMillis()
+        // 本键按下之前是否“在打字”（编码/候选/待上屏英文任一非空）。
+        // keyTapDoubleCheck 在 handleKeyPress 之前调用，此刻的状态就是第一键前的状态。
+        val composingNow = candidateState.value.isComposing ||
+            candidateState.value.inputText.isNotEmpty() ||
+            candidateState.value.pendingEnglishText.isNotEmpty()
         val dt = now - kbLastKeyTapAt
         if (kbLastKeyTapId == effKey && dt in DTAP_MIN_MS..DTAP_MAX_MS) {
+            val wasIdleAtFirst = kbLastKeyTapIdle
             kbLastKeyTapAt = 0L
             kbLastKeyTapId = null
+            kbLastKeyTapIdle = false
+            if (!wasIdleAtFirst) {
+                // 第一下按键时已在打字 → 这是正常连打（如五笔 gg），不触双击。
+                FileLogger.w(TAG, "dtap skip (typing): key=$effKey dt=${dt}ms")
+                return false
+            }
             val text = altTextForKeyId(effKey) ?: return false
             FileLogger.w(TAG, "dtap keytap: key=$effKey dt=${dt}ms text=$text")
             keyRouter.handleDoubleTapAlt(text, 1)
@@ -3435,6 +3456,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         }
         kbLastKeyTapAt = now
         kbLastKeyTapId = effKey
+        kbLastKeyTapIdle = !composingNow
         return false
     }
 
