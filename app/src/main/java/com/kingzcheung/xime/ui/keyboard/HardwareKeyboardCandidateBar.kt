@@ -93,6 +93,8 @@ fun HardwareKeyboardCandidateBar(
     }.roundToInt()
 
     val view = LocalView.current
+    // v9.47：候选方向受设置开关控制（默认右起）
+    val candCtx = androidx.compose.ui.platform.LocalContext.current
     val viewLoc = remember { IntArray(2) }
     view.getLocationOnScreen(viewLoc)
 
@@ -238,7 +240,11 @@ fun HardwareKeyboardCandidateBar(
                     val shown = candidates.take(pageSize.coerceIn(1, 30))
                     // v9.45：候选右起排列（最右=第 1 个候选），右手单手打字时拇指够得着。
                     // 遍历顺序反转，但 index 仍是原候选位次（点击/选词按原位次）。
-                    val order = shown.indices.reversed().toList()
+                    val order = if (com.kingzcheung.xime.settings.SettingsPreferences.isHwCandidateRtl(candCtx)) {
+                        shown.indices.reversed().toList()
+                    } else {
+                        shown.indices.toList()
+                    }
                     // v9.31 对齐黑莓原版：候选均分 + 格间细竖线，首选候选标绿
                     Row(
                         modifier = Modifier.fillMaxWidth(),

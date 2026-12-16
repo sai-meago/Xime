@@ -98,6 +98,10 @@ fun LayoutDisplaySettingsContent(
     var hwSymbolSwipeEnabled by remember {
         mutableStateOf(SettingsPreferences.isHwSymbolSwipeEnabled(context))
     }
+    // v9.47：候选栏从右往左（首选落在最右），右手单手打字更顺手
+    var hwCandidateRtl by remember {
+        mutableStateOf(SettingsPreferences.isHwCandidateRtl(context))
+    }
     // v9.34：无候选时长距上滑发送 / 下滑换行
     var hwSwipeSendEnabled by remember {
         mutableStateOf(SettingsPreferences.isHwSwipeSendEnabled(context))
@@ -303,11 +307,22 @@ fun LayoutDisplaySettingsContent(
                     SettingsToggleItem(
                         icon = Icons.TwoTone.Numbers,
                         title = "双击选数字",
-                        subtitle = "非打字时快速双击键盘某列 = 上屏该列数字（Q 行 0-9），打字时自动防误触",
+                        subtitle = "不在打字时，在键盘上快速敲同一个键两下 = 上屏该键键帽字符（W=1、G=6、Q=#）；打字过程中不触发",
                         checked = hwSymbolSwipeEnabled,
                         onCheckedChange = { enabled ->
                             hwSymbolSwipeEnabled = enabled
                             SettingsPreferences.setHwSymbolSwipeEnabled(context, enabled)
+                        }
+                    )
+                    SectionDivider()
+                    SettingsToggleItem(
+                        icon = Icons.TwoTone.SwapHoriz,
+                        title = "候选栏从右往左",
+                        subtitle = "开＝候选从右端排起、首选落在最右（右手单手更好够）；关＝回到从左往右",
+                        checked = hwCandidateRtl,
+                        onCheckedChange = { enabled ->
+                            hwCandidateRtl = enabled
+                            SettingsPreferences.setHwCandidateRtl(context, enabled)
                         }
                     )
                     SectionDivider()

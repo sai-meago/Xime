@@ -308,17 +308,27 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     @Volatile private var kbDoubleTapKeyPending: String? = null
     @Volatile private var kbDoubleTapPendingAt = 0L
 
-    /** v9.45：按键层双击识别——上一次按下的键与时刻。 */
-    private var kbLastKeyTapAt = 0L
-    private var kbLastKeyTapId: String? = null
-
-    /** v9.46：第一下按键前是否“空闲”（无编码/候选/待上屏英文）。双击只允许
-     *  从空闲态发起；打字中途连按相同字母不触发（见 [keyTapDoubleCheck]）。 */
-    private var kbLastKeyTapIdle = false
-
-    /** v9.45：双击由按键层识别（见 [keyTapDoubleCheck]）。为 true 时触摸层判定停用，
-     *  避免同一次双击被两层各触发一次。 */
-    private val KB_DTAP_BY_KEY_TAP = true
+    // ===== v9.48 双击（在键盘触摸板上“敲两下”，不压下物理按键）=====
+    /** 这一次轻触：按下时刻、坐标、命中的键位。 */
+    private var kbTouchTapDownAt = 0L
+    private var kbTouchTapX = 0f
+    private var kbTouchTapY = 0f
+    private var kbTouchTapKey: String? = null
+    /** 这一下按下时是否满足“可敲字符”的前置条件（见 ACTION_DOWN）。 */
+    private var kbTouchTapEligible = false
+    /** 距上次按键多久算“手停稳”。 */
+    private val TTAP_SETTLE_MS = 250L
+    /** 上一次“干净轻敲”：抬起时刻、键位，以及敲之前手是否已稳住（可参与双击）。 */
+    private var kbTouchTapLastUpAt = 0L
+    private var kbTouchTapLastKey: String? = null
+    private var kbTouchTapLastClean = false
+    private var kbTouchTapLastEligible = false
+    /** 一下轻敲的最大按下时长与最大位移。 */
+    private val TTAP_MAX_MS = 180L
+    private val TTAP_MAX_MOVE = 40f
+    /** 两下轻敲之间的间隔窗口（上一抬起 → 下一次按下）。 */
+    private val TTAP_GAP_MIN = 30L
+    private val TTAP_GAP_MAX = 350L
 
     /**
      * v9.32：数字后一位英文。
@@ -2369,10 +2379,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         if (key != null) {
             // 硬件 Shift+符号：keyCodeToKey 不转换 Shift，系统 keyCharacterMap 已被消费，在此补转换
             val effKey = if (isShifted) (shiftedSymbol(key, !uiState.value.isAsciiMode) ?: key) else key
-            // v9.45：双击改由按键层识别。键盘每次按下都会产生按键事件，用它判双击最可靠：
-            // 时间、键位都精确，不依赖触摸坐标，也不存在“第二下按键事件反过来把
-            // 刚置位的『数字后一位英文』吃掉”这类时序打架。
-            if (keyTapDoubleCheck(effKey, e.repeatCount)) return true
             // v9.44：双击命中后紧跟着的那次按键，是双击第二下自带的按键事件——吞掉它。
             // 不吞的后果：它会走一遍正常输入，把刚置位的「数字后一位英文」当场消耗掉，
             // 用户接下来打的字母又进中文（这是“数字后跟着的还是中文”的直接原因）。
@@ -2970,67 +2976,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             gestureTrail?.fadeOut()
             FileLogger.w(TAG, "gesture: cursor mode auto-OFF on typing")
         }
-        // v9.44：双击判定提到公共入口。原来只在“无候选”分支里判——五笔打字时屏幕上
-        // 一直挂着候选，双击几乎不触发（实测“非常不灵敏”）。现在不分组合态，用
-        // 「同一键位 + 间隔 80~450ms」判定；命中时若第一下已经把字符/编码打进了输入框，
-        // 先在 key-processing 队列里退一格、再上键帽字符，保证双击只输出一个字符。
-        if (!KB_DTAP_BY_KEY_TAP && kbSwipeMode == KB_SWIPE_NONE && hwSymbolSwipeEnabled &&
-            (e.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
-                e.actionMasked == android.view.MotionEvent.ACTION_POINTER_DOWN)
-        ) {
-            val tapNow = android.os.SystemClock.uptimeMillis()
-            val sinceLastTap = tapNow - kbLastTapAt
-            val near = kotlin.math.abs(e.x - kbLastTapX) < DTAP_MAX_DX &&
-                kotlin.math.abs(e.y - kbLastTapY) < DTAP_MAX_DY
-            val keyNow = altHitAt(e)?.first
-            val keyPrev = kbLastTapKeyId
-            if (kbLastTapAt > 0L && sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS &&
-                near && keyNow != null && keyNow == keyPrev
-            ) {
-                val commitsBetween = commitSeq - kbLastTapCommitSeq
-                var backspaces = commitsBetween.toInt().coerceIn(0, 2)
-                if (backspaces == 0) {
-                    // 兜底：物理按键事件有可能先于触摸事件到达，第一下已在记录前上屏，
-                    // 此时 commitSeq 差值看不出来——直接看光标前是否卡着这个键的字母/编码。
-                    val before = try {
-                        currentInputConnection?.getTextBeforeCursor(2, 0)?.toString() ?: ""
-                    } catch (ex: Exception) {
-                        ""
-                    }
-                    if (before.isNotEmpty() && before.last().toString().equals(keyNow, ignoreCase = true)) {
-                        backspaces = 1
-                    }
-                }
-                FileLogger.w(
-                    TAG,
-                    "dtap hit: key=$keyNow dt=${sinceLastTap}ms commits=$commitsBetween back=$backspaces",
-                )
-                // 第二下按键本身的按键事件随后就到：记为待吞掉，避免它消耗
-                // 「数字后一位英文」标记（见 onKeyDown 里的拦截）
-                kbDoubleTapKeyPending = keyNow
-                kbDoubleTapPendingAt = tapNow
-                doubleTapAltAt(e, backspaces = backspaces)
-                kbLastTapAt = 0L
-                kbLastTapCommitSeq = -1L
-                kbLastTapKeyId = null
-                // 双击消费掉本次触摸，不进入手势流程
-                kbSwipeStartX = e.x
-                kbSwipeStartY = e.y
-                kbSwipeMode = KB_SWIPE_NONE
-                return true
-            }
-            if (kbLastTapAt > 0L && sinceLastTap in DTAP_MIN_MS..DTAP_MAX_MS) {
-                FileLogger.w(
-                    TAG,
-                    "dtap rejected: now=$keyNow prev=$keyPrev dt=${sinceLastTap}ms near=$near",
-                )
-            }
-            kbLastTapAt = tapNow
-            kbLastTapX = e.x
-            kbLastTapY = e.y
-            kbLastTapKeyId = keyNow
-            kbLastTapCommitSeq = commitSeq
-        }
+        // v9.48：双击 = 在键盘触摸板上“轻敲两下”（触碰，不压下物理按键）。
+        // 触摸层天然能区分：轻敲只有触摸事件，压键会额外产生按键事件。
+        if (touchTapDoubleCheck(e)) return true
         // 打字中（有候选）：拦截手势流，抬手才判定（上滑选字 / 左滑清编码）
         // 非打字：按下先记起点，识别出左滑/右滑后接管（拂除删字/右滑撤销）
         if (!composing && kbSwipeMode == KB_SWIPE_NONE) {
@@ -3053,14 +3001,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     return true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
-                    // v9.44：位移超出点击范围 → 作废双击候选，避免“连划两次”被当成双击吞掉
-                    if (kbLastTapAt > 0L &&
-                        (kotlin.math.abs(e.x - kbLastTapX) > DTAP_MAX_DX ||
-                            kotlin.math.abs(e.y - kbLastTapY) > DTAP_MAX_DY)
-                    ) {
-                        kbLastTapAt = 0L
-                        kbLastTapKeyId = null
-                    }
                     // 光标模式：左右滑移动光标（每滑 8% 键宽移 1 字符位）
                     if (hwCursorMode) {
                         cursorMoveProgress(e)
@@ -3215,14 +3155,6 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 }
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                // v9.44：位移超出点击范围 → 作废双击候选，避免“连划两次”被当成双击吞掉
-                if (kbLastTapAt > 0L &&
-                    (kotlin.math.abs(e.x - kbLastTapX) > DTAP_MAX_DX ||
-                        kotlin.math.abs(e.y - kbLastTapY) > DTAP_MAX_DY)
-                ) {
-                    kbLastTapAt = 0L
-                    kbLastTapKeyId = null
-                }
                 // v9.36：手势期间按过键 → 记为“键上滑”（只飞字，不发送）
                 if (kbSwipeStartY >= 0f && kbLastKeyAt > kbSwipeStartAt) {
                     kbSwipeKeyDuring = true
@@ -3418,45 +3350,82 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     }
 
     /**
-     * v9.45：按键层双击识别。同一键在 80~450ms 内按下两次 → 出该键键帽字符。
+     * v9.48：双击 = 在键盘触摸板上**轻敲两下**（这是触摸，不是压键）。
      *
-     * 键盘每次按下都会产生按键事件，用它判双击最可靠：时间与键位都精确，不依赖触摸坐标，
-     * 也不会出现“第二下按键事件反过来消耗掉『数字后一位英文』”的时序问题。
-     * 第一次按键上屏的字符由 [handleDoubleTapAlt] 在队列里先退掉，第二次按键直接吞掉。
+     * 判据（全部满足才算）：
+     *  · 每一下都是一次完整的轻敲：按下到抬起 ≤180ms，位移 ≤40（不是滑动、不是按住）；
+     *  · 这一下期间**没有压过物理键**（kbLastKeyAt 早于本次按下）——压了键就是打字，不算敲；
+     *  · 两下敲的是同一个键位；
+     *  · 第二下在第一下抬起后 30~350ms 内按下。
      *
-     * v9.46：双击只在“没在打字”的状态下允许——第一次按键时输入栏必须为空（无编码、
-     * 无候选、无待上屏英文）。打字打到一半连按两个相同字母（如五笔 gg）是正常输入，
-     * 绝不能被当成双击。注意判定以“第一下按键之前”的状态为准：空闲时双击的第一下
-     * 自然会开启新编码，那不算“在打字”。
+     * 因为两下都是纯触摸，本身不会打出任何字符，所以命中后直接上屏键帽字符即可，不需要退格。
      */
-    private fun keyTapDoubleCheck(effKey: String, repeatCount: Int): Boolean {
-        if (!hwSymbolSwipeEnabled || repeatCount > 0) return false
-        if (effKey.length != 1 || effKey[0] !in 'a'..'z') return false
+    private fun touchTapDoubleCheck(e: android.view.MotionEvent): Boolean {
+        if (!hwSymbolSwipeEnabled) return false
         val now = android.os.SystemClock.uptimeMillis()
-        // 本键按下之前是否“在打字”（编码/候选/待上屏英文任一非空）。
-        // keyTapDoubleCheck 在 handleKeyPress 之前调用，此刻的状态就是第一键前的状态。
-        val composingNow = candidateState.value.isComposing ||
-            candidateState.value.inputText.isNotEmpty() ||
-            candidateState.value.pendingEnglishText.isNotEmpty()
-        val dt = now - kbLastKeyTapAt
-        if (kbLastKeyTapId == effKey && dt in DTAP_MIN_MS..DTAP_MAX_MS) {
-            val wasIdleAtFirst = kbLastKeyTapIdle
-            kbLastKeyTapAt = 0L
-            kbLastKeyTapId = null
-            kbLastKeyTapIdle = false
-            if (!wasIdleAtFirst) {
-                // 第一下按键时已在打字 → 这是正常连打（如五笔 gg），不触双击。
-                FileLogger.w(TAG, "dtap skip (typing): key=$effKey dt=${dt}ms")
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                kbTouchTapDownAt = now
+                kbTouchTapX = e.x
+                kbTouchTapY = e.y
+                kbTouchTapKey = altHitAt(e)?.first
+                // v9.48：这一下能不能当作“要敲字符的第一下”——
+                //  · 没在组词：无编码、无待上屏英文（打字进行中一律不认）；
+                //  · 手已停稳：距上一次按键 ≥250ms（刚打完字手指还在键盘上移动，容易带出两下）。
+                val composingNow = candidateState.value.isComposing ||
+                    candidateState.value.inputText.isNotEmpty() ||
+                    candidateState.value.pendingEnglishText.isNotEmpty()
+                val settled = now - kbLastKeyAt >= TTAP_SETTLE_MS
+                kbTouchTapEligible = !composingNow && settled
+                if (!kbTouchTapEligible) {
+                    FileLogger.w(
+                        TAG,
+                        "dtap touchtap not eligible: composing=$composingNow settled=$settled " +
+                            "sinceKey=${now - kbLastKeyAt}ms",
+                    )
+                }
                 return false
             }
-            val text = altTextForKeyId(effKey) ?: return false
-            FileLogger.w(TAG, "dtap keytap: key=$effKey dt=${dt}ms text=$text")
-            keyRouter.handleDoubleTapAlt(text, 1)
-            return true
+            android.view.MotionEvent.ACTION_UP -> {
+                val dur = now - kbTouchTapDownAt
+                val moved = kotlin.math.abs(e.x - kbTouchTapX) > TTAP_MAX_MOVE ||
+                    kotlin.math.abs(e.y - kbTouchTapY) > TTAP_MAX_MOVE
+                // 这一下期间压过物理键 → 是打字，不是敲
+                val pressedKey = kbLastKeyAt >= kbTouchTapDownAt
+                val key = kbTouchTapKey
+                if (dur in 1..TTAP_MAX_MS && !moved && !pressedKey && key != null) {
+                    val gap = now - kbTouchTapLastUpAt
+                    if (kbTouchTapLastClean && kbTouchTapLastKey == key &&
+                        gap in TTAP_GAP_MIN..TTAP_GAP_MAX &&
+                        kbTouchTapEligible && kbTouchTapLastEligible
+                    ) {
+                        kbTouchTapLastClean = false
+                        kbTouchTapLastKey = null
+                        val text = altTextForKeyId(key) ?: return false
+                        FileLogger.w(TAG, "dtap touchtap: key=$key gap=${gap}ms dur=${dur}ms text=$text")
+                        keyRouter.handleDoubleTapAlt(text, 0)
+                        return true
+                    }
+                    kbTouchTapLastUpAt = now
+                    kbTouchTapLastKey = key
+                    kbTouchTapLastClean = true
+                    // 第一下必须是“可用状态”下敲的，第二下才算数
+                    kbTouchTapLastEligible = kbTouchTapEligible
+                } else {
+                    if (kbTouchTapLastClean) {
+                        FileLogger.w(
+                            TAG,
+                            "dtap touchtap rejected: dur=${dur}ms moved=$moved pressed=$pressedKey key=$key",
+                        )
+                    }
+                    kbTouchTapLastClean = false
+                }
+                return false
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                kbTouchTapLastClean = false
+            }
         }
-        kbLastKeyTapAt = now
-        kbLastKeyTapId = effKey
-        kbLastKeyTapIdle = !composingNow
         return false
     }
 
@@ -3644,8 +3613,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             ?: resources.displayMetrics.widthPixels.toFloat()
         val frac = ((e.x - xMin) / xSpan).coerceIn(0f, 0.9999f)
         val n = candidates.size
-        // v9.45：候选栏改为右起排列（最右是第 1 个候选），上滑选字按同一方向映射
-        val index = ((1f - frac) * n).toInt().coerceIn(0, n - 1)
+        // v9.47：上滑选字跟随候选栏方向（右起时最右=第 1 个候选，左起时最左=第 1 个）
+        val candRtl = SettingsPreferences.isHwCandidateRtl(this)
+        val index = ((if (candRtl) 1f - frac else frac) * n).toInt().coerceIn(0, n - 1)
         try {
             val picked = candidates[index]
             keyRouter.selectCandidate(index)
@@ -3656,7 +3626,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     resources.displayMetrics.scaledDensity
                 gestureTrail?.showFlyUp(
                     text = picked,
-                    xRatio = 1f - (index + 0.5f) / n,
+                    xRatio = if (candRtl) 1f - (index + 0.5f) / n else (index + 0.5f) / n,
                     textSizePx = labelPx,
                     // 首选候选是绿色，飞出去的字跟它同色
                     color = if (index == 0) 0xFF7ED456.toInt() else 0xFFFFFFFF.toInt(),

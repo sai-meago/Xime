@@ -469,7 +469,8 @@ fun CandidateBar(
                 state = candidateListState,
                 // v9.45：候选从右往左排——右手单手打字时首选落在最右端，拇指够得着。
                 // reverseLayout 同时把第 1 个候选放到右端（滚动方向随之反向）。
-                reverseLayout = true,
+                // v9.47：改为受设置开关控制（默认右起），关掉恢复左起。
+                reverseLayout = SettingsPreferences.isHwCandidateRtl(context),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 // 图片候选芯片比文字候选高：居中对齐，避免同排文字候选被顶到上沿
                 verticalAlignment = Alignment.CenterVertically,

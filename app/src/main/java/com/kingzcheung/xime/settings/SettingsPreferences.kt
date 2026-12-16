@@ -192,6 +192,17 @@ object SettingsPreferences {
         getPrefs(context).edit().putBoolean(KEY_HW_SYMBOL_SWIPE_ENABLED, enabled).apply()
     }
 
+    /** v9.47：候选栏从右往左排（首选落在最右），默认开——右手单手打字更顺手。
+     *  关掉回到从左往右（首选取左）。 */
+    private const val KEY_HW_CANDIDATE_RTL = "hw_candidate_rtl"
+
+    fun isHwCandidateRtl(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_HW_CANDIDATE_RTL, true)
+
+    fun setHwCandidateRtl(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HW_CANDIDATE_RTL, enabled).apply()
+    }
+
     /** 手势光效（底部透明光带动画），默认开。 */
     fun isHwGestureTrailEnabled(context: Context): Boolean =
         getPrefs(context).getBoolean(KEY_HW_GESTURE_TRAIL_ENABLED, true)
