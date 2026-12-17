@@ -2984,7 +2984,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // 才接管键盘触摸板。
         // 没有输入框时事件原样交回系统/应用，键盘触摸板可以正常滚动、翻页——
         // 上游原版没有这套手势，任何时候都不接管；这里把“不接管”的范围还原回去。
-        val editorActive = imeEditorActive && isInputStarted && currentInputConnection != null
+        // 不用 isInputStarted()：它是 @hide API，编译期不可见；用自己记的会话标记
+        // + 输入连接双重确认（onStartInput/onFinishInput 已维护，见 imeEditorActive）。
+        val editorActive = imeEditorActive && currentInputConnection != null
         if (!editorActive) {
             if (kbSwipeMode != KB_SWIPE_NONE) {
                 // 输入框中途丢失：把残留的手势状态清干净，避免下次进来带脏状态
