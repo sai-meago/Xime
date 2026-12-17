@@ -95,6 +95,16 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         if (key.isEmpty()) return
         // v9.32：非单字符键（空格/回车/退格/切换）打断“数字后标点半角”
         if (key.length != 1) service.disarmLatinAfterDigit()
+        // v9.52：输入视图没显示（键盘收起、候选栏不可见）时，单字符键不进引擎。
+        // 有些聊天界面退出键盘后焦点没真正释放，按键照样进引擎攒编码，
+        // 点开输入框才一次性冒出来（用户录屏实证：wq + vb = wqvb）。
+        if (!service.isInputViewShown && key.length == 1) {
+            FileLogger.w(
+                XimeInputMethodService.TAG,
+                "key ignored (view hidden): key=$key composing=${service.candidateState.value.isComposing}",
+            )
+            return
+        }
         if (service.uiState.value.toolPanelInputFocused) {
             val candState = service.candidateState.value
             val hasComposing = candState.isComposing || candState.inputText.isNotEmpty()

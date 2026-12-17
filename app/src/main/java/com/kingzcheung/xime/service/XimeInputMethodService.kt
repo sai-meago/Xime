@@ -308,6 +308,10 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     @Volatile private var kbDoubleTapKeyPending: String? = null
     @Volatile private var kbDoubleTapPendingAt = 0L
 
+    /** v9.51：是否处于输入会话——点了文本框、输入法被调起来时为 true。
+     *  由 onStartInput / onFinishInput 明确置位，不靠推断。 */
+    @Volatile private var imeEditorActive = false
+
     // ===== v9.48 双击（在键盘触摸板上“敲两下”，不压下物理按键）=====
     /** 这一次轻触：按下时刻、坐标、命中的键位。 */
     private var kbTouchTapDownAt = 0L
@@ -2539,6 +2543,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         loadDarkModePreference()
         // v9.32：记住当前编辑框所属应用（无候选时上滑发送只在微信生效）
         currentEditorPackage = attribute?.packageName ?: ""
+        // v9.51：进入输入会话（点了文本框）——键盘触摸板事件从现在起由输入法接管
+        imeEditorActive = true
+        FileLogger.w(TAG, "ime: input started pkg=$currentEditorPackage restart=$restarting")
 
         // 敏感输入框（密码等）判定 + composing 去重标志重置（详见 PluginEventDispatcher）
         pluginEvents.onStartInput(attribute)
@@ -2973,6 +2980,25 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             (kbTouchpadDeviceId >= 0 && e.deviceId == kbTouchpadDeviceId)
         // 非键盘触摸板事件（鼠标等）：走系统默认分发
         if (!absorb) return super.onGenericMotionEvent(event)
+        // v9.51：只有当前确实连着输入框（点了文本框、输入法被调起来——onStartInput 已置位）
+        // 才接管键盘触摸板。
+        // 没有输入框时事件原样交回系统/应用，键盘触摸板可以正常滚动、翻页——
+        // 上游原版没有这套手势，任何时候都不接管；这里把“不接管”的范围还原回去。
+        val editorActive = imeEditorActive && isInputStarted && currentInputConnection != null
+        if (!editorActive) {
+            if (kbSwipeMode != KB_SWIPE_NONE) {
+                // 输入框中途丢失：把残留的手势状态清干净，避免下次进来带脏状态
+                kbSwipeMode = KB_SWIPE_NONE
+                kbSwipeStartX = -1f
+                kbSwipeStartY = -1f
+                kbLastY = -1f
+                kbWipeDeleted = 0
+                kbUndoRestored = 0
+                kbCursorMoved = 0
+                gestureTrail?.fadeOut()
+            }
+            return super.onGenericMotionEvent(event)
+        }
         // v9.24：不再用“上滑选字”开关一票否决所有手势——各手势由自己的开关独立控制，
         // 事件无论如何一律吸收（防透传）。
         val composing = candidateState.value.isComposing &&
@@ -4037,12 +4063,31 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         asciiModeController.restoreDefaultChoice()
         clearInputState()
         recentClipboardItemsState.value = emptyList()
+        // v9.51：输入会话结束（焦点离开/收起），键盘触摸板事件交回系统，手势状态一并清干净
+        imeEditorActive = false
+        kbSwipeMode = KB_SWIPE_NONE
+        kbSwipeStartX = -1f
+        kbSwipeStartY = -1f
+        kbLastY = -1f
+        kbWipeDeleted = 0
+        kbUndoRestored = 0
+        kbCursorMoved = 0
+        FileLogger.w(TAG, "ime: input finished, gestures released")
     }
     
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         // v9.22：收起键盘时清空手势光效残留
         gestureTrail?.resetNow()
+        // v9.52：键盘收起时把残留编码清掉——否则焦点没释放的界面里，
+        // 收起前打了一半的编码（如 wq）会留在引擎里，点开输入框立刻冒出来。
+        if (candidateState.value.isComposing || candidateState.value.inputText.isNotEmpty()) {
+            FileLogger.w(
+                TAG,
+                "ime: view hidden, clear stale composition '${candidateState.value.inputText}'",
+            )
+            clearInputState()
+        }
         // 手写模型轻量，按"用键盘时加载、键盘收起即卸载"管理：输入会话结束
         // （收起键盘/焦点离开）即释放，:inference 侧同步卸载模型；未初始化时
         // release() 幂等空操作。下次落笔由 predict 自愈或布局重建重载。
