@@ -331,10 +331,11 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private val TTAP_GAP_MAX = 350L
 
     /**
-     * v9.32：数字后一位英文。
+     * v9.49：数字后标点半角。
      *
-     * 打过数字后置位；紧接着的那一个字母按英文原样上屏并清除，之后自动回到中文。
-     * 非字母键（空格/符号/退格等）一律清除，避免“隔了几个键才生效”。
+     * 打过数字后置位；紧接着的**标点**出半角英文（2.5、10:30、2026,12），之后自动回中文全角。
+     * 数字后跟字母不出英文——字母正常进五笔编码（“买了2个”这类不受影响）。
+     * 字母/空格/退格/候选上屏等一律清除标记，避免“隔了几个字才生效”。
      */
     @Volatile private var latinAfterDigitArmed = false
 
@@ -342,7 +343,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
 
     internal fun disarmLatinAfterDigit() { latinAfterDigitArmed = false }
 
-    /** 取走并清除标记：true 表示这一次按键要吃“数字后一位英文”。 */
+    /** 取走并清除标记：true 表示这一次要吃“数字后标点半角”。 */
     internal fun consumeLatinAfterDigit(): Boolean {
         val armed = latinAfterDigitArmed
         latinAfterDigitArmed = false
@@ -3476,6 +3477,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
      */
     private fun altForCurrentMode(raw: String): String {
         if (uiState.value.isAsciiMode) return raw
+        // v9.49：数字后紧跟的标点出半角（2.5、10:30、2026,12 这类）。
+        // 消耗“数字后”标记；数字后跟字母则由路由层正常进编码（不留英文）。
+        if (latinAfterDigitArmed && raw in HALF_PUNCT_AFTER_DIGIT) {
+            latinAfterDigitArmed = false
+            return raw
+        }
         return when (raw) {
             "," -> "，"
             "." -> "。"
@@ -3497,6 +3504,9 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
         }
     }
+
+    /** v9.49：数字后可半角化的标点集合（与 altForCurrentMode 的全角转换表对应）。 */
+    private val HALF_PUNCT_AFTER_DIGIT = setOf(",", ".", "?", "!", ":", ";", "(", ")", "\"", "'", "_", "-")
 
     /** 双引号开/闭交替状态：true=已出过开引号，下一次双击出闭引号。 */
     private var kbQuoteDqOpen = false

@@ -93,7 +93,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         // 空键无任何按键语义，且下游 Rime 路由按 key[0] 取码（key.lowercase()[0]），
         // 空串会越界崩溃（2026-09-14 真机实证：滑动手势 commit 值为空时触发）。
         if (key.isEmpty()) return
-        // v9.32：非单字符键（空格/回车/退格/切换）打断“数字后一位英文”
+        // v9.32：非单字符键（空格/回车/退格/切换）打断“数字后标点半角”
         if (key.length != 1) service.disarmLatinAfterDigit()
         if (service.uiState.value.toolPanelInputFocused) {
             val candState = service.candidateState.value
@@ -519,20 +519,15 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     }
                 }
                 else -> {
-                    // v9.44：数字后一位英文提到计算器路由之前判定——数字/符号键盘上
-                    // routeCalculatorKey 命中后会直接 return@launch，原来放在后面永远执行不到。
+                    // v9.49：数字后标点半角化——数字置位“数字后”标记（标记只对标点生效，
+                    // 见 altForCurrentMode / handleHardwareAltChar）；数字后跟字母不再强制
+                    // 英文，字母正常进五笔编码，“买了2个”这类不受影响。
                     if (!state.isAsciiMode && key.length == 1) {
                         val kc = key[0]
-                        val letterKey = kc in 'a'..'z' || kc in 'A'..'Z'
-                        if (letterKey && service.consumeLatinAfterDigit()) {
-                            val ch = if (isShifted) key.uppercase() else key.lowercase()
-                            withContext(Dispatchers.Main) { service.commitText(ch) }
-                            return@launch
-                        }
                         if (kc in '0'..'9') {
                             // 组合态里的 1~9 是选词，不当成“输入了数字”
                             if (!candState.isComposing) service.armLatinAfterDigit()
-                        } else if (!letterKey) {
+                        } else {
                             service.disarmLatinAfterDigit()
                         }
                     }
@@ -868,7 +863,14 @@ internal fun handleHardwareAltChar(ch: Char) {
             updateCalculatorCandidates()
             // ④ 中英文标点：英文模式用半角、中文模式用全角（Alt+字母 上屏的键帽标点符号）。
             // 仅当 Alt 层是标点符号时做全角转换，字母/数字/功能副字符保持原样。
-            val outputChar = if (state.isAsciiMode) ch else toFullWidthPunct(ch)
+            // v9.49：数字后紧跟的标点保持半角（2.5、10:30），数字上屏后重新置位标记。
+            val afterDigit = service.consumeLatinAfterDigit()
+            val outputChar = when {
+                state.isAsciiMode -> ch
+                afterDigit && !ch.isLetterOrDigit() && !ch.isWhitespace() -> ch
+                else -> toFullWidthPunct(ch)
+            }
+            val altIsDigit = ch in '0'..'9'
             // 场景②：打字过程中按 Alt+字母，若候选栏已有候选词，优先把首个候选词上屏，
             // 再输出该字母的 Alt 层副字符（如 Alt+N → "你好"上屏 + ","）。与候选上屏路径
             // 一致用 rimeEngine.selectCandidate(0)+commit()，避免编码悬挂。
@@ -883,6 +885,7 @@ internal fun handleHardwareAltChar(ch: Char) {
                 resetEnterLikeCandidates(state.currentSchemaId)
                 // 副字符在上屏候选后提交，二者连续上屏（净光标位移=候选长度+1）
                 withContext(Dispatchers.Main) { service.commitText(committed + outputChar) }
+                if (altIsDigit) service.armLatinAfterDigit() else service.disarmLatinAfterDigit()
             } else {
                 if (candState.isComposing) {
                     commitComposingInput(candState, state.currentSchemaId)
@@ -891,6 +894,7 @@ internal fun handleHardwareAltChar(ch: Char) {
                 }
                 resetEnterLikeCandidates(state.currentSchemaId)
                 withContext(Dispatchers.Main) { service.commitText(outputChar.toString()) }
+                if (altIsDigit) service.armLatinAfterDigit() else service.disarmLatinAfterDigit()
             }
         }
     }
@@ -986,7 +990,8 @@ internal fun handleHardwareAltChar(ch: Char) {
             }
             withContext(Dispatchers.Main) {
                 service.commitText(text)
-                // 数字上屏后置位“数字后一位英文”，紧跟的字母按英文原样上屏
+                // v9.49：数字上屏后置位“数字后标点半角”——紧跟的标点出半角（2.5、10:30），
+                // 跟字母则正常进编码；标点在 altForCurrentMode 已按标记半角化并清标记
                 if (text.length == 1 && text[0] in '0'..'9') service.armLatinAfterDigit()
                 else service.disarmLatinAfterDigit()
             }
@@ -1006,6 +1011,8 @@ internal fun handleHardwareAltChar(ch: Char) {
      * 候选栏 UI 更新保持平滑，抬手后最多多删 1~2 个字符。
      */
     internal fun handleDeleteKey() {
+        // v9.49：退格改变光标前内容，“数字后标点半角”标记失效
+        service.disarmLatinAfterDigit()
         val shouldLaunch = synchronized(service.deleteCoalesceLock) {
             if (service.deleteJobActive) {
                 service.pendingDeleteCount++
@@ -1209,6 +1216,8 @@ internal fun handleHardwareAltChar(ch: Char) {
     }
 
     suspend fun selectCandidateAsync(index: Int, expandedCandidate: RimeCandidate? = null) {
+        // v9.49：候选上屏的是词不是数字，“数字后标点半角”标记随之失效
+        service.disarmLatinAfterDigit()
         // 展开页点选（expandedCandidate 非空）：取词/注释以展开页显示的同一份
         // 全量列表为准（所见即所得）。index 是全量索引，不得用于索引引擎当前页的
         // candidates/candidateComments——部分选拼音（SELECTION 态）或候选超页时
@@ -1508,6 +1517,8 @@ internal fun handleHardwareAltChar(ch: Char) {
     }
 
     internal fun selectCandidate(index: Int) {
+        // v9.49：候选上屏的是词不是数字，“数字后标点半角”标记随之失效
+        service.disarmLatinAfterDigit()
         service.composeViewRef?.let { service.feedbackManager.performKeyPressEffect(view = it) }
 
         // 计算器模式（仅在数字/常用符号键盘下生效，防止状态残留导致其他键盘候选词点击异常）
@@ -1634,6 +1645,8 @@ internal fun handleHardwareAltChar(ch: Char) {
      * 拿不到上屏内容（编码已消费、字却丢失，即此前"展开页点选无法上屏"的根因）。
      */
     internal fun selectCandidateGlobal(globalIndex: Int) {
+        // v9.49：候选上屏的是词不是数字，“数字后标点半角”标记随之失效
+        service.disarmLatinAfterDigit()
         // 点选震动反馈与候选栏同源（performKeyPressEffect），保证手感一致
         service.composeViewRef?.let { service.feedbackManager.performKeyPressEffect(view = it) }
         // 入队前先按全局索引取全量候选：调用线程读到的 expandedCandidates 正是
