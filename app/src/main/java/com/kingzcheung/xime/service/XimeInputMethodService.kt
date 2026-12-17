@@ -2257,6 +2257,12 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         // v9.19 飞字防误触：记录按键时间；手势进行中一旦有按键，本次手势作废
         kbLastKeyAt = android.os.SystemClock.uptimeMillis()
         if (kbSwipeStartY >= 0f) kbSwipeInvalid = true
+        // v9.50：一旦开始打字，之前拂除的撤销记录作废——否则打完字再右滑，
+        // 会把早就删掉的旧内容插到新位置（也是“能反复恢复”的来源之一）。
+        if (kbWipeUndoBuffer.isNotEmpty() && kbSwipeMode == KB_SWIPE_NONE) {
+            kbWipeUndoBuffer.setLength(0)
+            kbUndoRestored = 0
+        }
         // 物理 Shift 单击切中英文的组合检测：Shift 按下重置标记，期间任何其他键按下即视为组合
         // （如 Shift+字母大写），抬起时不再触发切换。
         if (isShiftKeyCode(keyCode)) {
@@ -3040,22 +3046,32 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     if (kbSwipeStartX >= 0f && dx < -swipeIdentifyFor(e) && hwWipeEnabled) {
                         kbSwipeMode = KB_SWIPE_WIPE
                         kbWipeDeleted = 0
+                        kbUndoRestored = 0
                         FileLogger.w(TAG, "gesture: enter WIPE start=${kbSwipeStartX.toInt()} x=${e.x.toInt()}")
-                    } else if (kbSwipeStartX >= 0f && dx > swipeIdentifyFor(e) && hwUndoSwipeEnabled) {
-                        // 右滑识别门槛 → 右滑撤销模式
+                    } else if (kbSwipeStartX >= 0f && dx > swipeIdentifyFor(e) && hwUndoSwipeEnabled &&
+                        kbWipeUndoBuffer.isNotEmpty()
+                    ) {
+                        // 右滑识别门槛 → 右滑撤销模式（缓冲空则没有可退内容，不进该模式）
                         kbSwipeMode = KB_SWIPE_UNDO
                         kbWipeDeleted = 0
-                        FileLogger.w(TAG, "gesture: enter UNDO start=${kbSwipeStartX.toInt()} x=${e.x.toInt()}")
+                        kbUndoRestored = 0
+                        FileLogger.w(
+                            TAG,
+                            "gesture: enter UNDO start=${kbSwipeStartX.toInt()} x=${e.x.toInt()} " +
+                                "buf=${kbWipeUndoBuffer.length}",
+                        )
                     } else {
                         // v9.22：未识别手势也不透传宿主
                         return true
                     }
                 }
                 android.view.MotionEvent.ACTION_POINTER_UP -> {
-                    // v9.36：多指抬手不参与手势判定。原来它与 ACTION_UP 共用一段逻辑，
-                    // 多指时先被当作一次“抬手”复位起点，随后的 ACTION_UP 拿不到有效起点，
-                    // 或反过来把多指位移算成滑动，都会制造幽灵换行。判定统一放在 ACTION_UP。
-                    kbSwipeMode = KB_SWIPE_NONE
+                    // v9.36：多指抬手不参与手势判定，判定统一放在 ACTION_UP。
+                    // v9.50：手势进行中（拂除/撤销）忽略多指抬手——原来这里无条件把模式复位成
+                    // NONE，手指抖动、掌缘碰到触摸板触发多指后，同一次滑动会被重新识别成另一个
+                    // 方向：右滑退回 → 又被当成左滑删掉（删的字重新进缓冲）→ 再右滑退回，
+                    // 内容越退越多（“你好”变成“你好你好你好”）。
+                    if (kbSwipeMode != KB_SWIPE_NONE) return true
                     kbSwipeStartX = -1f; kbSwipeStartY = -1f; kbLastY = -1f
                     kbWipeDeleted = 0
                     kbUndoRestored = 0
@@ -3522,19 +3538,23 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
         if (buf.isEmpty()) return
         val dx = e.x - kbSwipeStartX
         val step = swipeHThresholdFor(e)
-        val want = (dx / step).toInt().coerceIn(0, buf.length)
+        // v9.50：退回的字从缓冲里取走（消费），而不是只用下标标记读过——
+        // 原来每起一次右滑手势 kbUndoRestored 归零、缓冲还在，同一段能反复退回上屏。
+        val maxTotal = kbUndoRestored + buf.length
+        val want = (dx / step).toInt().coerceIn(0, maxTotal)
         var toRestore = want - kbUndoRestored
         if (toRestore <= 0) return
-        // 逐字退回，超过缓冲的部分忽略（再右滑只是到头）
-        if (kbUndoRestored + toRestore > buf.length) {
-            toRestore = buf.length - kbUndoRestored
-        }
+        if (toRestore > buf.length) toRestore = buf.length
         if (toRestore <= 0) return
-        val text = buf.substring(kbUndoRestored, kbUndoRestored + toRestore)
+        val text = buf.substring(0, toRestore)
+        buf.delete(0, toRestore)
         kbUndoRestored += toRestore
         try {
             currentInputConnection?.commitText(text, 1)
-            FileLogger.w(TAG, "undo: restore ${toRestore} chars '$text' (total ${kbUndoRestored})")
+            FileLogger.w(
+                TAG,
+                "undo: restore ${toRestore} chars '$text' (total ${kbUndoRestored}, left ${buf.length})",
+            )
         } catch (ex: Exception) {
             FileLogger.w(TAG, "undo restore failed: ${ex.message}")
         }
