@@ -350,8 +350,8 @@ fun LayoutDisplaySettingsContent(
                     SectionDivider()
                     SettingsToggleItem(
                         icon = Icons.AutoMirrored.TwoTone.KeyboardReturn,
-                        title = "下滑换行",
-                        subtitle = "无候选词时长距下滑＝换行；只对多行输入框生效（聊天框不回换行，避免误发消息）",
+                        title = "下滑插入空格",
+                        subtitle = "无候选词时长距下滑＝插入一个空格（原来是换行）；对任何输入框都生效，不会误发消息",
                         checked = hwSwipeNewlineEnabled,
                         onCheckedChange = { enabled ->
                             hwSwipeNewlineEnabled = enabled

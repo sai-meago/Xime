@@ -3112,14 +3112,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     //  双击某列（同一位置 80~450ms 内两击）→ 上屏该列数字/符号
                     //  长上滑（≥1.4 阈值，仅微信）→ 发送（MOVE 时已飘“发送”+轻震提示）
                     //  短上滑出数字的旧行为已删除（改双击），避免与发送混淆
-                    //  下滑（≥2.2 阈值，仅多行框）→ 换行
+                    //  下滑（≥2.2 阈值）→ 插入一个空格（v9.53 起，原来是换行）
                     val dy = kbSwipeStartY - e.y
                     val dx = e.x - kbSwipeStartX
                     val thr = swipeThresholdFor(e)
                     val vertical = kotlin.math.abs(dx) < kotlin.math.abs(dy) * 0.6f
                     val wechat = currentEditorPackage == "com.tencent.mm"
-                    // v9.34 下滑换行门槛抬高到 2.2 倍阈值，且只对“能换行”的多行输入框生效：
-                    // 单行输入框（微信聊天框等）里回车等于发送，随便一划就发出去，属误触。
+                    // 下滑门槛保持 2.2 倍阈值（防误触）。v9.53 起下滑插空格而不是回车，
+                    // 不再需要“只在多行输入框生效”的限制——空格不会触发任何宿主动作。
                     val downThreshold = thr * 2.2f
                     val canNewline = supportsNewlineEditor()
                     // v9.35 修“上滑也换行”：只要有明显的向上位移（dy ≥ 0.4 阈值），
@@ -3132,7 +3132,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     // 于是一上屏就插了个换行。起点无效一律不判定手势。
                     val startValid = kbSwipeStartX >= 0f && kbSwipeStartY >= 0f
                     // 距上次物理按键的时间：刚打完字的 400ms 内手还在键盘上移动/抬起，
-                    // 这段时间不做换行判定（上滑发送仍允许，它是用户主动动作）。
+                    // 这段时间不做下滑判定（上滑发送仍允许，它是用户主动动作）。
                     val sinceKey = android.os.SystemClock.uptimeMillis() - kbLastKeyAt
                     val quiet = sinceKey >= 400L
                     // v9.33 诊断：每次无候选抬手都记下距离/阈值/判定输入，装上看日志能直接定位
@@ -3150,10 +3150,16 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                         startValid && vertical && dy >= thr * 0.8f && hwSwipeSendEnabled ->
                             triggerSwipeSend()
                         startValid && quiet && !kbSwipeInvalid && vertical && !upIntent &&
-                            -dy >= downThreshold && canNewline && hwSwipeNewlineEnabled -> {
-                            // 下滑换行：直接发回车（不 performEditorAction——那会触发“前往/发送”）
-                            sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_ENTER)
-                            FileLogger.w(TAG, "swipe newline: pkg=$currentEditorPackage")
+                            -dy >= downThreshold && hwSwipeNewlineEnabled -> {
+                            // v9.53：下滑改为插入一个空格（原来是换行）。
+                            // 空格在任何输入框都安全（不会触发发送），所以不再限定多行输入框。
+                            val ic = currentInputConnection
+                            if (ic != null) {
+                                ic.commitText(" ", 1)
+                            } else {
+                                sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_SPACE)
+                            }
+                            FileLogger.w(TAG, "swipe space: pkg=$currentEditorPackage")
                         }
                     }
                     kbSwipeMode = KB_SWIPE_NONE
